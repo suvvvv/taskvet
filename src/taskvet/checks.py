@@ -1,0 +1,174 @@
+"""The checks taskvet runs on a task."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+from .runner import FAILED, PASSED, RunResult, Variant, run_tests
+from .task import Task
+
+
+class Status(Enum):
+    PASS = "PASS"
+    WARN = "WARN"
+    FAIL = "FAIL"
+    SKIP = "SKIP"
+
+
+@dataclass
+class CheckResult:
+    name: str
+    status: Status
+    summary: str
+    details: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Report:
+    task: Task
+    runs: int
+    checks: list[CheckResult]
+
+    @property
+    def ok(self) -> bool:
+        return all(c.status is not Status.FAIL for c in self.checks)
+
+
+def vet(task: Task, runs: int = 3) -> Report:
+    """Run every check on the task. Tests run ``runs`` times per variant."""
+    if runs < 1:
+        raise ValueError("runs must be at least 1")
+    reference = [run_tests(task, Variant.REFERENCE, i) for i in range(runs)]
+    baseline = [run_tests(task, Variant.BASELINE, i) for i in range(runs)]
+    checks = [
+        check_tests_hidden(task),
+        check_reference_passes(reference),
+        check_baseline_fails(baseline),
+        check_fail_to_pass(reference[0], baseline[0]),
+        check_stable(reference, baseline),
+        check_time(task, reference),
+    ]
+    return Report(task, runs, checks)
+
+
+def _files(root: Path) -> dict[str, Path]:
+    return {p.relative_to(root).as_posix(): p for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def check_tests_hidden(task: Task) -> CheckResult:
+    """The hidden tests, or exact copies of them, must not be in the code the agent starts from."""
+    name = "Hidden tests are not in the starting repo"
+    repo_files = _files(task.repo_dir)
+    repo_contents = {path.read_bytes(): rel for rel, path in repo_files.items() if path.stat().st_size > 0}
+    leaks = []
+    for rel, path in _files(task.tests_dir).items():
+        dest = f"{task.tests_dest}/{rel}"
+        if dest in repo_files:
+            leaks.append(f"{dest} already exists in repo/")
+            continue
+        content = path.read_bytes()
+        if content and content in repo_contents:
+            leaks.append(f"tests/{rel} is identical to repo/{repo_contents[content]}")
+
+    noops = [
+        f"solution/{rel} is identical to repo/{rel}"
+        for rel, path in _files(task.solution_dir).items()
+        if rel in repo_files and repo_files[rel].read_bytes() == path.read_bytes()
+    ]
+    if leaks:
+        return CheckResult(name, Status.FAIL, "the agent can read the hidden tests", leaks + noops)
+    if noops:
+        return CheckResult(name, Status.WARN, "some solution files change nothing", noops)
+    return CheckResult(name, Status.PASS, "no hidden test is visible to the agent")
+
+
+def _failing(run: RunResult) -> list[str]:
+    return [t for t, outcome in run.tests.items() if outcome == FAILED]
+
+
+def _tail(output: str, lines: int = 15) -> list[str]:
+    return ["  " + line for line in output.strip().splitlines()[-lines:]]
+
+
+def check_reference_passes(reference: list[RunResult]) -> CheckResult:
+    name = "Reference solution passes"
+    first = reference[0]
+    if first.timed_out:
+        return CheckResult(name, Status.FAIL, f"timed out after {first.duration:.1f}s", _tail(first.output))
+    if not first.passed:
+        failing = _failing(first)
+        details = [f"failing: {t}" for t in failing] or _tail(first.output)
+        return CheckResult(name, Status.FAIL, f"tests exit with code {first.exit_code}", details)
+    count = f"{len(first.tests)} tests" if first.tests else "tests"
+    return CheckResult(name, Status.PASS, f"{count} pass with the reference solution")
+
+
+def check_baseline_fails(baseline: list[RunResult]) -> CheckResult:
+    name = "Tests fail without the solution"
+    first = baseline[0]
+    if first.passed:
+        return CheckResult(
+            name,
+            Status.FAIL,
+            "every test passes on the unchanged repo, so the tests don't check the task",
+            ["an agent that does nothing would score full marks"],
+        )
+    return CheckResult(name, Status.PASS, "the unchanged repo fails the tests")
+
+
+def check_fail_to_pass(reference: RunResult, baseline: RunResult) -> CheckResult:
+    """Classify each test as fail-to-pass (checks the change) or pass-to-pass (regression guard)."""
+    name = "Tests check the change (fail -> pass)"
+    if not reference.tests:
+        return CheckResult(name, Status.SKIP, "needs per-test results (pytest only for now)")
+    fail_to_pass, pass_to_pass, broken = [], [], []
+    for test, outcome in reference.tests.items():
+        before = baseline.tests.get(test)
+        if outcome == PASSED and before == PASSED:
+            pass_to_pass.append(test)
+        elif outcome == PASSED:
+            fail_to_pass.append(test)
+        elif outcome == FAILED:
+            broken.append(test)
+    details = [f"fail -> pass: {t}" for t in fail_to_pass]
+    if pass_to_pass:
+        details.append(f"{len(pass_to_pass)} test(s) pass both before and after (regression guards)")
+    details += [f"fails even with the solution: {t}" for t in broken]
+    if not fail_to_pass:
+        return CheckResult(name, Status.FAIL, "no test goes from failing to passing", details)
+    return CheckResult(name, Status.PASS, f"{len(fail_to_pass)} test(s) go from failing to passing", details)
+
+
+def check_stable(reference: list[RunResult], baseline: list[RunResult]) -> CheckResult:
+    name = "Results are stable across runs"
+    if len(reference) < 2:
+        return CheckResult(name, Status.SKIP, "run with --runs 2 or more")
+    details = []
+    for runs in (reference, baseline):
+        label = runs[0].variant.value
+        if len({r.passed for r in runs}) > 1:
+            outcomes = ", ".join(f"seed {r.run_index}: {'pass' if r.passed else 'fail'}" for r in runs)
+            details.append(f"{label} result changes between runs ({outcomes})")
+        tests = sorted(set().union(*(r.tests for r in runs)))
+        for test in tests:
+            seen = [r.tests.get(test, "missing") for r in runs]
+            if len(set(seen)) > 1:
+                pattern = ", ".join(f"seed {r.run_index}: {o}" for r, o in zip(runs, seen))
+                details.append(f"flaky on {label}: {test} ({pattern})")
+    if details:
+        return CheckResult(name, Status.FAIL, "some results depend on the run", details)
+    return CheckResult(name, Status.PASS, f"identical results over {len(reference)} runs with different hash seeds")
+
+
+def check_time(task: Task, reference: list[RunResult]) -> CheckResult:
+    name = "Tests run well within the time limit"
+    slowest = max(r.duration for r in reference)
+    limit = task.timeout_seconds
+    summary = f"slowest run {slowest:.1f}s of a {limit:g}s limit"
+    if any(r.timed_out for r in reference):
+        return CheckResult(name, Status.FAIL, f"a run hit the {limit:g}s limit")
+    if slowest > limit / 2:
+        return CheckResult(name, Status.WARN, summary, ["little headroom: a slower grading machine may time out"])
+    return CheckResult(name, Status.PASS, summary)
