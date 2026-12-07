@@ -67,6 +67,10 @@ An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) 
 
 Every run builds a fresh copy of the task in a temporary directory, so runs can't affect each other.
 
+## Study: 34 tasks from a real benchmark
+
+I ran taskvet on the 34 Python tasks in Aider's polyglot benchmark. All of them pass the basic checks, but 78 of 1,165 planted bugs passed every test, and in at least 7 tasks a solution that gives wrong answers gets full marks. [Read the study](studies/polyglot-python.md).
+
 ## Install
 
 Python 3.11 or later.
