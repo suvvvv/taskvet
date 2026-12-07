@@ -7,6 +7,7 @@ user didn't name: files go in and out as tar streams.
 from __future__ import annotations
 
 import io
+import math
 import subprocess
 import tarfile
 import time
@@ -20,9 +21,11 @@ class DockerError(TaskError):
     """Docker isn't available, or a docker command that should work failed."""
 
 
-def _docker(*args: str, stdin: bytes | None = None, timeout: float | None = None) -> bytes:
+def run(
+    *args: str, stdin: bytes | None = None, timeout: float | None = None, env: dict[str, str] | None = None
+) -> bytes:
     try:
-        done = subprocess.run(["docker", *args], input=stdin, capture_output=True, timeout=timeout)
+        done = subprocess.run(["docker", *args], input=stdin, capture_output=True, timeout=timeout, env=env)
     except FileNotFoundError:
         raise DockerError("Harbor tasks need Docker, and the docker command was not found") from None
     except subprocess.TimeoutExpired:
@@ -35,25 +38,43 @@ def _docker(*args: str, stdin: bytes | None = None, timeout: float | None = None
 
 def cpu_count() -> int:
     """CPUs Docker can use. Also the check that Docker is running."""
-    return int(_docker("info", "--format", "{{.NCPU}}"))
+    return int(run("info", "--format", "{{.NCPU}}"))
 
 
-def build(context: Path, tag: str, timeout: float) -> None:
-    _docker("build", "--quiet", "--tag", tag, str(context), timeout=timeout)
+def build(
+    context: Path,
+    tag: str,
+    timeout: float,
+    *,
+    dockerfile: Path | None = None,
+    target: str | None = None,
+    args: tuple[tuple[str, str], ...] = (),
+) -> None:
+    options = ["--file", str(dockerfile)] if dockerfile else []
+    if target:
+        options += ["--target", target]
+    for key, value in args:
+        options += ["--build-arg", f"{key}={value}"]
+    run("build", "--quiet", "--tag", tag, *options, str(context), timeout=timeout)
 
 
 def remove_image(tag: str) -> None:
     subprocess.run(["docker", "rmi", "--force", tag], capture_output=True)
 
 
-def tar_folder(folder: Path, replace: dict[str, str] | None = None) -> bytes:
-    """The folder's contents as a tar owned by root. ``replace`` swaps the text of some files (by relative path)."""
+def tar_folder(folder: Path, replace: dict[str, str] | None = None, max_size: float = math.inf) -> bytes:
+    """The folder's contents as a tar owned by root, without files over ``max_size`` bytes.
+
+    ``replace`` swaps the text of some files (by relative path).
+    """
     replace = replace or {}
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         for path in sorted(folder.rglob("*")):
             rel = path.relative_to(folder).as_posix()
             info = tar.gettarinfo(path, arcname=rel)
+            if info is None or info.size > max_size:  # None: a socket, for example
+                continue
             info.uid = info.gid = 0
             info.uname = info.gname = ""
             if rel in replace:
@@ -103,7 +124,14 @@ class Container:
             args += ["--memory", f"{memory_mb}m"]
         args += ["--network", "bridge" if network else "none"]
         self.online = network
-        self.id = _docker(*args, image, "sh", "-c", "sleep infinity").decode().strip()
+        self.id = run(*args, image, "sh", "-c", "sleep infinity").decode().strip()
+
+    @classmethod
+    def running(cls, container_id: str) -> "Container":
+        """A container that something else started, and will remove."""
+        container = cls.__new__(cls)
+        container.id = container_id
+        return container
 
     def __enter__(self) -> "Container":
         return self
@@ -114,7 +142,7 @@ class Container:
     def set_network(self, online: bool) -> None:
         """Connect or disconnect a container that was started with a network."""
         if online != self.online:
-            _docker("network", "connect" if online else "disconnect", "bridge", self.id)
+            run("network", "connect" if online else "disconnect", "bridge", self.id)
             self.online = online
 
     def exec(
@@ -153,13 +181,16 @@ class Container:
 
     def put(self, tar: bytes, folder: str) -> None:
         self.must_exec("mkdir", "-p", folder)
-        _docker("cp", "-", f"{self.id}:{folder}", stdin=tar)
+        run("cp", "-", f"{self.id}:{folder}", stdin=tar)
 
     def get(self, path: str) -> bytes | None:
         """A file or folder as a tar stream, or None if it doesn't exist."""
-        if self.exec("test", "-e", path, user="root").exit_code != 0:
-            return None
-        return _docker("cp", "--follow-link", f"{self.id}:{path}", "-")
+        try:
+            return run("cp", "--follow-link", f"{self.id}:{path}", "-")
+        except DockerError as e:
+            if "Could not find the file" in str(e) or "no such file or directory" in str(e).lower():
+                return None
+            raise
 
     def read(self, path: str) -> bytes | None:
         """A file's content, or None if there is no such file."""
@@ -182,7 +213,7 @@ class Container:
 
         Docker misses an edit that keeps a file's size and modification time; see ``checksums``.
         """
-        lines = _docker("diff", self.id).decode(errors="replace").splitlines()
+        lines = run("diff", self.id).decode(errors="replace").splitlines()
         return {line[2:] for line in lines if line[:2] in ("A ", "C ")}
 
     def checksums(self, pattern: str) -> set[tuple[str, str]]:

@@ -10,6 +10,9 @@
 Every run starts from a fresh container, as in a Harbor trial: run solve.sh (for
 the reference), then test.sh, either in the same container or in a separate
 verifier container that only gets the task's artifacts.
+
+An environment with a docker-compose.yaml has more containers, such as a database.
+They are started fresh for every run too. See compose.py.
 """
 
 from __future__ import annotations
@@ -18,12 +21,13 @@ import json
 import math
 import os
 import re
+import time
 import tomllib
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import docker
+from . import compose, docker
 from .mutate import Mutant, Source
 from .runner import FAILED, PASSED, SKIPPED, RunResult, Variant
 from .task import TaskError
@@ -39,17 +43,46 @@ _OWN_FOLDERS = ("/solution", "/tests", "/logs")
 class Artifact:
     source: str
     exclude: tuple[str, ...] = ()
+    service: str = compose.MAIN
+
+
+@dataclass(frozen=True)
+class Hook:
+    """A command that saves a service's state to a file before the artifacts are collected."""
+
+    command: str
+    service: str
+    timeout: float
+    user: str | None
+
+
+@dataclass(frozen=True)
+class HealthCheck:
+    """A command that must succeed before the environment is used. The defaults are Harbor's."""
+
+    command: str
+    interval_sec: float = 5.0
+    timeout_sec: float = 30.0
+    start_period_sec: float = 0.0
+    start_interval_sec: float = 5.0
+    retries: int = 3
 
 
 @dataclass(frozen=True)
 class Box:
-    """One container definition: the agent's or a separate verifier's."""
+    """One environment: the agent's or a separate verifier's."""
 
     image: str | None  # a ready-made image, or None to build from ``context``
     context: Path
     build_timeout: float
     options: dict  # keyword arguments for docker.Container
     online: bool
+    health: HealthCheck | None
+    variables: dict[str, str]  # what a docker-compose.yaml can use as ${NAME}
+
+    @property
+    def composed(self) -> bool:
+        return (self.context / compose.FILE).is_file()
 
 
 @dataclass(frozen=True)
@@ -62,6 +95,7 @@ class HarborTask:
     verifier: Box | None  # None: test.sh runs in the agent's container
     tests_in_image: bool
     artifacts: tuple[Artifact, ...]
+    hooks: tuple[Hook, ...]
     solve_online: bool
     verify_online: bool
     solve_user: str | None
@@ -98,18 +132,11 @@ class HarborTask:
         own_environment = verifier.get("environment")
         if config.get("steps"):
             raise unsupported("multi-step tasks are")
-        if verifier.get("collect"):
-            raise unsupported("[[verifier.collect]] commands are")
         for settings in (environment, own_environment or {}):
             if str(settings.get("os", "linux")).lower() != "linux":
                 raise unsupported("Windows tasks are")
-            if settings.get("healthcheck"):
-                raise unsupported("environment health checks are")
             if settings.get("gpus") or settings.get("tpu"):
                 raise unsupported("GPU and TPU tasks are")
-        for folder in ("environment", "tests"):
-            if (root / folder / "docker-compose.yaml").is_file():
-                raise unsupported("tasks with a docker-compose.yaml are")
         for script in ("solution/solve.sh", "tests/test.sh"):
             if not (root / script).is_file():
                 raise TaskError(f"{root} has no {script}")
@@ -126,7 +153,8 @@ class HarborTask:
             return mode != "no-network"
 
         def box(settings: dict, image: str | None, context: Path) -> Box:
-            if image is None and not (context / "Dockerfile").is_file():
+            composed = (context / compose.FILE).is_file()
+            if image is None and not composed and not (context / "Dockerfile").is_file():
                 raise TaskError(f"{root}: no docker_image, and no Dockerfile in {context.name}/")
             options = {
                 "env": resolve(settings.get("env", {})),
@@ -134,7 +162,20 @@ class HarborTask:
                 "cpus": settings.get("cpus"),
                 "memory_mb": settings.get("memory_mb") or _megabytes(settings.get("memory")),
             }
-            return Box(image, context, settings.get("build_timeout_sec", 600), options, online(_network(settings)))
+            try:
+                health = HealthCheck(**settings["healthcheck"]) if settings.get("healthcheck") else None
+            except TypeError:
+                raise TaskError(f"{config_path}: the environment's healthcheck is not valid") from None
+            named = {name: os.environ[name] for name in allowed_env if name in os.environ}
+            return Box(
+                image=image,
+                context=context,
+                build_timeout=settings.get("build_timeout_sec", 600),
+                options=options,
+                online=online(_network(settings)),
+                health=health,
+                variables={**named, **options["env"]},
+            )
 
         agent_image = environment.get("docker_image")
         agent_box = box(environment, agent_image, root / "environment")
@@ -146,7 +187,7 @@ class HarborTask:
         if mode == "separate":
             settings = environment if own_environment is None else own_environment
             image = (own_environment or {}).get("docker_image")
-            tests_in_image = bool(image) or (root / "tests" / "Dockerfile").is_file()
+            tests_in_image = bool(image) or any((root / "tests" / f).is_file() for f in ("Dockerfile", compose.FILE))
             if tests_in_image:
                 verifier_box = box(settings, image, root / "tests")
             else:
@@ -155,9 +196,15 @@ class HarborTask:
         artifacts = [Artifact("/logs/artifacts")]
         for item in config.get("artifacts", []):
             item = {"source": item} if isinstance(item, str) else item
-            if item.get("service", "main") != "main":
-                raise unsupported("artifacts from other services are")
-            artifacts.append(Artifact(item["source"].rstrip("/"), tuple(item.get("exclude", ()))))
+            service = item.get("service") or compose.MAIN
+            artifacts.append(Artifact(item["source"].rstrip("/"), tuple(item.get("exclude", ())), service))
+        hooks = [
+            Hook(h["command"], h.get("service") or compose.MAIN, float(h.get("timeout_sec", 60)), _text(h.get("user")))
+            for h in verifier.get("collect", [])
+        ]
+        for item in (*artifacts, *hooks):
+            if item.service != compose.MAIN and not agent_box.composed:
+                raise TaskError(f"{config_path} uses the service {item.service}, but there is no {compose.FILE}")
 
         base = "public" if agent_box.online else "no-network"
         verify_base = base if verifier_box is None else ("public" if verifier_box.online else "no-network")
@@ -170,6 +217,7 @@ class HarborTask:
             verifier=verifier_box,
             tests_in_image=tests_in_image,
             artifacts=tuple(artifacts),
+            hooks=tuple(hooks),
             solve_online=online(agent.get("network_mode"), base),
             verify_online=online(verifier.get("network_mode"), verify_base),
             solve_user=_text(agent.get("user")),
@@ -219,8 +267,8 @@ class HarborRunner:
 
     def __init__(self, task: HarborTask):
         self.task = task
-        self._images: dict[Path | str, str] = {}
-        self._built: list[str] = []
+        self._images: dict[compose.Build, str] = {}
+        self._projects: dict[int, dict] = {}  # checked compose files, by the id of their Box
         self._solve_seconds = 0.0
         self._sources: list[Source] = []
 
@@ -228,32 +276,64 @@ class HarborRunner:
         self._cpus = docker.cpu_count()
         try:
             for box in filter(None, (self.task.agent, self.task.verifier)):
-                if box.image is None and box.context not in self._images:
-                    tag = f"taskvet-{uuid.uuid4().hex[:12]}"
-                    docker.build(box.context, tag, box.build_timeout)
-                    self._built.append(tag)
-                    self._images[box.context] = tag
+                if box.composed:
+                    self._projects[id(box)] = self._prepare(box)
+                elif box.image is None:
+                    self._build(_dockerfile(box), box.build_timeout)
         except BaseException:
             self.__exit__()
             raise
         return self
 
     def __exit__(self, *exc) -> None:
-        for tag in self._built:
+        for tag in self._images.values():
             docker.remove_image(tag)
 
-    def _start(self, box: Box, online: bool) -> docker.Container:
-        options = dict(box.options)
-        if options["cpus"]:
-            options["cpus"] = min(options["cpus"], self._cpus)
-        container = docker.Container(box.image or self._images[box.context], network=online, **options)
+    def _build(self, build: compose.Build, timeout: float) -> str:
+        if build not in self._images:
+            tag = f"taskvet-{uuid.uuid4().hex[:12]}"
+            docker.build(build.context, tag, timeout, dockerfile=build.dockerfile, target=build.target, args=build.args)
+            self._images[build] = tag
+        return self._images[build]
+
+    def _prepare(self, box: Box) -> dict:
+        """Check the box's compose file and build its images."""
+        project, builds = compose.check(compose.read(box.context, box.image, box.variables), box.context)
+        if box is self.task.agent:
+            for item in (*self.task.artifacts, *self.task.hooks):
+                if item.service not in project["services"]:
+                    raise TaskError(f"{self.task.root}: task.toml uses {item.service}, which is not in {compose.FILE}")
+        images = {service: self._build(build, box.build_timeout) for service, build in builds.items()}
+        return compose.finish(project, images, host_cpus=self._cpus, **box.options)
+
+    def _start(self, box: Box, *phases: bool) -> docker.Container:
+        """Start an environment. ``phases``: whether it should be online in each phase that follows."""
+        if box.composed:
+            container = compose.Project(
+                self._projects[id(box)],
+                online=box.online,
+                switch=not all((box.online, *phases)),
+                timeout=box.build_timeout,
+            )
+        else:
+            options = dict(box.options)
+            if options["cpus"]:
+                options["cpus"] = min(options["cpus"], self._cpus)
+            image = box.image or self._images[_dockerfile(box)]
+            container = docker.Container(image, network=any(phases), **options)
         try:
+            if box.health:
+                _wait_until_healthy(container, box.health)
             container.must_exec("mkdir", "-p", "/logs/agent", "/logs/verifier", "/logs/artifacts")
             container.must_exec("chmod", "777", "/logs/agent", "/logs/verifier", "/logs/artifacts")
         except BaseException:
             container.__exit__()
             raise
         return container
+
+    def _start_agent(self) -> docker.Container:
+        task = self.task
+        return self._start(task.agent, task.solve_online, *([task.verify_online] if task.verifier is None else []))
 
     def run(self, variant: Variant, run_index: int) -> RunResult:
         return self._trial(variant, run_index)
@@ -279,7 +359,7 @@ class HarborRunner:
         task = self.task
         seed = {"PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
         shared = task.verifier is None
-        with self._start(task.agent, task.solve_online or (shared and task.verify_online)) as agent:
+        with self._start_agent() as agent:
             if variant is Variant.REFERENCE:
                 agent.set_network(task.solve_online)
                 replace = {}
@@ -305,20 +385,41 @@ class HarborRunner:
                     self._solve_seconds = solved.duration
                     self._sources = self._find_sources(agent)
             if shared:
-                agent.set_network(task.verify_online)
                 return self._verify(agent, variant, run_index, seed, verify_limit)
             with self._start(task.verifier, task.verify_online) as verifier:
-                for artifact in task.artifacts:
-                    data = agent.get(artifact.source)
+                self._hand_over(agent, verifier)
+                return self._verify(verifier, variant, run_index, seed, verify_limit)
+
+    def _hand_over(self, agent: docker.Container, verifier: docker.Container) -> None:
+        """Copy the artifacts to the verifier, in Harbor's order.
+
+        The agent's container comes first. It is stopped before the other services are
+        asked for theirs, so nothing the agent left running can interfere.
+        """
+        items = (*self.task.hooks, *self.task.artifacts)
+        others = list(dict.fromkeys(item.service for item in items if item.service != compose.MAIN))
+        containers = {compose.MAIN: agent, **{name: agent.service(name) for name in others}}
+        copied = set()
+        for services in ([compose.MAIN], others):
+            if services is others and others:
+                agent.stop_main()
+            for hook in self.task.hooks:
+                if hook.service in services:  # if it fails, the artifact is missing and the tests notice
+                    shell = "bash" if hook.service == compose.MAIN else "sh"
+                    containers[hook.service].exec(shell, "-c", hook.command, user=hook.user, timeout=hook.timeout)
+            for artifact in self.task.artifacts:
+                if artifact.service in services and artifact.source not in copied:
+                    data = containers[artifact.service].get(artifact.source)
                     if data is not None:
+                        copied.add(artifact.source)
                         parent = str(PurePosixPath(artifact.source).parent)
                         verifier.put(docker.sanitize(data, list(artifact.exclude)), parent)
-                return self._verify(verifier, variant, run_index, seed, verify_limit)
 
     def _verify(
         self, container: docker.Container, variant: Variant, run_index: int, seed: dict[str, str], limit: float
     ) -> RunResult:
         task = self.task
+        container.set_network(task.verify_online)
         container.must_exec("rm", "-f", "/logs/verifier/reward.txt", "/logs/verifier/reward.json")
         if not task.tests_in_image:
             container.put(docker.tar_folder(task.tests_dir), "/tests")
@@ -359,7 +460,7 @@ class HarborRunner:
                     pass
 
         sources = []
-        with self._start(self.task.agent, False) as untouched:
+        with self._start_agent() as untouched:
             changed = agent.changed_files()
             changed |= {path for path, _ in agent.checksums("*.py") - untouched.checksums("*.py")}
             for path in sorted(p for p in changed if p.endswith(".py")):
@@ -380,8 +481,8 @@ class HarborRunner:
 
     def _graded(self, path: str) -> bool:
         """Whether the verifier sees this file of the agent's container."""
-        if self.task.verifier is None:
-            return True
+        if self.task.verifier is None or any(hook.service == compose.MAIN for hook in self.task.hooks):
+            return True  # a hook can make an artifact out of any file
         return any(PurePosixPath(path).is_relative_to(a.source) for a in self.task.artifacts)
 
     def _planted(self, mutant: Mutant) -> str:
@@ -391,6 +492,23 @@ class HarborRunner:
     def sources(self) -> list[Source]:
         """Known after the first reference run."""
         return self._sources
+
+
+def _dockerfile(box: Box) -> compose.Build:
+    return compose.Build(box.context, box.context / "Dockerfile")
+
+
+def _wait_until_healthy(container: docker.Container, check: HealthCheck) -> None:
+    start, failures = time.monotonic(), 0
+    while True:
+        starting = time.monotonic() - start < check.start_period_sec
+        result = container.exec("bash", "-c", check.command, timeout=check.timeout_sec)
+        if result.exit_code == 0:
+            return
+        failures += not starting
+        if failures >= check.retries:
+            raise docker.DockerError(f"the environment's health check failed: {check.command}\n{result.output.strip()}")
+        time.sleep(check.start_interval_sec if starting else check.interval_sec)
 
 
 def _decode(data: bytes | None) -> str | None:

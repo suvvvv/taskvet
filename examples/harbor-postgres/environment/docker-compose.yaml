@@ -1,0 +1,15 @@
+# Harbor sets up the main service, which the agent works in
+services:
+  main:
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: example
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host", "localhost", "--username", "postgres"]
+      interval: 1s
+      retries: 30

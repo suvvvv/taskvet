@@ -80,9 +80,9 @@ def test_unsupported_and_invalid_tasks_say_why(tmp_path, config, message):
         load_task(str(make_task(tmp_path, "true", "true", config)))
 
 
-def test_compose_tasks_are_rejected(tmp_path):
-    make_task(tmp_path, "true", "true", app={"docker-compose.yaml": "services: {}"})
-    with pytest.raises(TaskError, match="docker-compose"):
+def test_other_services_need_a_compose_file(tmp_path):
+    make_task(tmp_path, "true", "true", 'artifacts = [{ source = "/data", service = "db" }]')
+    with pytest.raises(TaskError, match="uses the service db"):
         load_task(str(tmp_path))
 
 
@@ -243,3 +243,14 @@ def test_nothing_is_left_behind_and_one_bad_task_does_not_stop_the_rest(tmp_path
     captured = capsys.readouterr()
     assert "multi-step" in captured.err and "All checks passed" in captured.out
     assert on_docker() == before
+
+
+@needs_docker
+def test_health_check_waits_for_the_environment(tmp_path):
+    config = "[environment.healthcheck]\ncommand = '%s'\ninterval_sec = 0.1\nretries = 2"
+    # Fails the first time
+    make_task(tmp_path / "good", "touch done", "[ -e done ]", config % "[ -e up ] || { touch up; exit 1; }")
+    assert checks(tmp_path / "good")[REFERENCE].status is Status.PASS
+    make_task(tmp_path / "bad", "true", "true", config % "echo not yet; exit 1")
+    with pytest.raises(TaskError, match="health check failed(.|\n)*not yet"):
+        checks(tmp_path / "bad")

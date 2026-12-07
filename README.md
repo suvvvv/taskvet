@@ -112,9 +112,23 @@ Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` i
 
 taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if there is none, in the Python scripts in `solution/`.
 
-**Safety.** The task's code only runs in containers. No host folder is mounted, and a task can't read your environment variables unless you name them with `--env NAME`. Containers can use the network unless the task turns it off, and Docker is not a perfect sandbox, so look at a task from someone you don't know before you run it.
+### Tasks with several containers
 
-**Not supported yet:** multi-step tasks, `docker-compose.yaml`, health checks, GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code.
+A task can have more services, such as a database or an API, in `environment/docker-compose.yaml`. taskvet starts all of them fresh for every run, so data left by one run can't affect the next. Artifacts and `[[verifier.collect]]` commands work for every service. [`examples/harbor-postgres`](examples/harbor-postgres) is a task with a Postgres database. This needs Docker Compose, which Docker Desktop includes.
+
+If `solve.sh` edits code and also restarts a service that runs it, some bugs are planted after that restart, and the service won't have them. Check those survivors by hand.
+
+### Safety
+
+The task's code only runs in containers. No host folder is mounted, and a task can't read your environment variables unless you name them with `--env NAME`.
+
+A compose file could ask for much more, such as your files or control of Docker. So taskvet reads it in a container without a network, where your files don't exist, and starts only a rebuilt version with options from a list of harmless ones. A task that needs anything else, such as a bind mount or `privileged`, is refused with the reason.
+
+Containers can use the network unless the task turns it off, and Docker is not a perfect sandbox, so look at a task from someone you don't know before you run it.
+
+### Not supported yet
+
+Multi-step tasks, GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code.
 
 ## taskvet's own task format
 
@@ -159,7 +173,7 @@ The [`examples/`](examples) folder has one good task and one task for each kind 
 
 ## Roadmap
 
-- Harbor: multi-step tasks and `docker-compose.yaml`
+- Harbor: multi-step tasks
 - Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
 - Planting bugs in Go, JavaScript and Java
