@@ -1,8 +1,9 @@
+from taskvet.checks import _by_line
 from taskvet.mutate import Source, mutants_of
 
 
-def descriptions(before, after):
-    return [(m.line, m.description) for m in mutants_of([Source("m.py", before, after)], 100)]
+def descriptions(before, after, instructions=None):
+    return [(m.line, m.description) for m in mutants_of([Source("m.py", before, after)], 100, instructions)]
 
 
 def test_only_lines_the_solution_changes_are_mutated():
@@ -41,3 +42,53 @@ def test_files_that_do_not_parse_are_skipped():
 def test_the_limit_is_spread_over_all_files():
     files = [Source(f"{name}.py", None, "x = 1\n" * 10) for name in "ab"]
     assert [(m.path, m.line) for m in mutants_of(files, 4)] == [("a.py", 1), ("a.py", 6), ("b.py", 1), ("b.py", 6)]
+
+
+def test_returned_booleans_are_swapped_not_replaced_by_none():
+    assert descriptions(None, "def f():\n    return False\n") == [(2, "`False` -> `True`")]
+
+
+def test_assertions_in_the_solution_are_left_alone():
+    assert descriptions(None, "assert size > 0 and size < 10, 'bad size'\n") == []
+
+
+def test_error_text_is_changed_only_if_the_instructions_mention_it():
+    after = 'raise ValueError("tree missing")\n'
+    changed = [(1, "`'tree missing'` -> `''`")]
+    assert descriptions(None, after, "Raise an error for bad input.") == []
+    assert descriptions(None, after, 'Raise a ValueError with "tree\n  missing".') == changed
+    assert descriptions(None, after) == changed  # no instructions, so it may matter
+
+
+def test_only_the_text_of_an_error_is_left_alone():
+    after = 'raise ApiError(404, "not found", code="E7")\n'
+    assert descriptions(None, after, "") == [(1, "`404` -> `405`"), (1, "`'E7'` -> `''`")]
+
+
+def test_log_text_is_left_alone_but_other_calls_are_not():
+    after = 'log.info("a")\nself._logger.error("b")\nlogging.warning("c", 1)\nresult.error("d")\nmath.log("e")\n'
+    assert descriptions(None, after, "") == [(3, "`1` -> `2`"), (4, "`'d'` -> `''`"), (5, "`'e'` -> `''`")]
+
+
+def test_planting_skips_the_same_places_as_counting():
+    after = 'def f(x):\n    assert x > 0\n    if x > 9:\n        raise ValueError("big")\n    return x > 5\n'
+    mutants = mutants_of([Source("m.py", None, after)], 100, "")
+    assert [m.description for m in mutants] == ["`>` -> `>=`", "`9` -> `10`", "`return ...` -> `return None`", "`>` -> `>=`", "`5` -> `6`"]
+    assert "x > 10" in mutants[1].source and "x > 6" in mutants[4].source
+    assert all("assert x > 0" in m.source and "'big'" in m.source for m in mutants)
+
+
+def test_missed_bugs_are_listed_by_line_with_the_code():
+    after = "STEPS = [(0, 1), (1, 0)]\nok = a < b  # \x1b[2J\n"
+    missed = [m for m in mutants_of([Source("m.py", None, after)], 100) if m.description != "`0` -> `1`"]
+    assert _by_line(missed) == [
+        "not caught: m.py:1: `1` -> `2` (2 places)",
+        "    STEPS = [(0, 1), (1, 0)]",
+        "not caught: m.py:2: `<` -> `<=`",
+        "    ok = a < b  #  [2J",
+    ]
+
+
+def test_long_lines_are_shortened():
+    [_, code] = _by_line(mutants_of([Source("m.py", None, "x = 1  # " + "y" * 200 + "\n")], 100))
+    assert len(code.strip()) == 100 and code.endswith("...")

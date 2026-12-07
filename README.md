@@ -56,8 +56,8 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
   ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
-           not caught: grading.py:3: `>=` -> `>`
-           not caught: grading.py:3: `50` -> `51`
+           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`
+               if score >= 50:
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
 
 0 failed, 1 warning(s)
@@ -66,6 +66,8 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both survivors.
 
 Before planting bugs in a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
+
+To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, and the text of an error or log line that `instruction.md` doesn't mention. Some survivors are still harmless, so compare each one with the instructions.
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
@@ -99,8 +101,8 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
   ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught
-           not caught: /app/shop/shipping.py:5: `>=` -> `>`
-           not caught: /app/shop/shipping.py:5: `100` -> `101`
+           not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`
+               if total >= 100:
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
 
 0 failed, 1 warning(s)
@@ -137,9 +139,10 @@ For small Python tasks that don't need a container. **These run directly on your
 ```
 my-task/
     task.toml
-    repo/        the code the agent starts from
-    solution/    files that, copied over repo/, give the reference solution
-    tests/       hidden tests, copied in only at grading time
+    instruction.md   optional: what the agent is asked to do
+    repo/            the code the agent starts from
+    solution/        files that, copied over repo/, give the reference solution
+    tests/           hidden tests, copied in only at grading time
 ```
 
 ```toml

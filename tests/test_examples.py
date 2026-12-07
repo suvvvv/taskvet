@@ -57,8 +57,7 @@ def test_untested_boundary_is_reported_by_the_mutation_check():
     mutation = report.checks[-1]
     assert mutation.status is Status.WARN
     assert "4 of 6 planted bugs caught" in mutation.summary
-    assert "not caught: grading.py:3: `>=` -> `>`" in mutation.details
-    assert "not caught: grading.py:3: `50` -> `51`" in mutation.details
+    assert "not caught: grading.py:3: `>=` -> `>`, `50` -> `51`" in mutation.details
     assert report.ok  # a warning doesn't fail the task
 
 

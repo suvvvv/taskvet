@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskvet"
-version = "0.4.0"
+version = "0.5.0"
 description = "Vet coding-agent eval tasks before a model ever sees them: broken references, tests that pass without the fix, flaky tests, leaked tests."
 readme = "README.md"
 requires-python = ">=3.11"

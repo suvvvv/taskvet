@@ -42,6 +42,8 @@ def convert(exercise: Path, into: Path) -> Path:
     shutil.copy(exercise / example, task / "solution" / solution)
     for test in files["test"]:
         shutil.copy(exercise / test, task / "tests" / test)
+    docs = sorted((exercise / ".docs").glob("instructions*.md"))
+    (task / "instruction.md").write_text("\n".join(doc.read_text() for doc in docs))
     (task / "task.toml").write_text(
         f'name = "{exercise.name}"\n'
         'test_command = "python -m pytest -q tests"\n'

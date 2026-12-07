@@ -63,6 +63,8 @@ git clone --depth 1 https://github.com/Aider-AI/polyglot-benchmark
 python studies/exercism.py polyglot-benchmark/python --runs 5 --mutants 300 --results polyglot.json
 ```
 
+The numbers in this study are from taskvet 0.2.0. Later versions leave out some harmless bugs and list the rest by line, so they report fewer. To get the same numbers, run `git checkout 12c2871` in the taskvet folder first.
+
 To see the seven wrong solutions pass the tests and then give the wrong answers in the table:
 
 ```bash

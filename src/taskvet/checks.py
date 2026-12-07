@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
 from .harbor import HarborRunner, HarborTask
-from .mutate import control, mutants_of
+from .mutate import Mutant, control, mutants_of, read_instructions
 from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
 from .task import Task
 
@@ -227,6 +228,21 @@ def check_time(task: Task | HarborTask, reference: list[RunResult]) -> CheckResu
     return CheckResult(name, Status.PASS, summary)
 
 
+def _by_line(survivors: list[Mutant]) -> list[str]:
+    """The bugs the tests missed, one entry per line of code, followed by the code itself."""
+    lines: dict[tuple[str, int], list[Mutant]] = {}
+    for mutant in survivors:
+        lines.setdefault((mutant.path, mutant.line), []).append(mutant)
+    details = []
+    for (path, number), group in lines.items():
+        bugs = Counter(m.description for m in group)
+        listed = ", ".join(bug if times == 1 else f"{bug} ({times} places)" for bug, times in bugs.items())
+        code = group[0].file.after.splitlines()[number - 1].strip()
+        code = "".join(c if c.isprintable() else " " for c in code)  # it's printed, and may not be ours
+        details += [f"not caught: {path}:{number}: {listed}", f"    {code if len(code) <= 100 else code[:97] + '...'}"]
+    return details
+
+
 def check_mutants(
     runner: LocalRunner | HarborRunner, reference: RunResult, limit: int, progress: Callable[[str], None]
 ) -> CheckResult:
@@ -236,7 +252,7 @@ def check_mutants(
         return CheckResult(name, Status.SKIP, "disabled with --mutants 0")
     if not reference.passed:
         return CheckResult(name, Status.SKIP, "needs a passing reference solution")
-    mutants = mutants_of(runner.sources(), limit)
+    mutants = mutants_of(runner.sources(), limit, read_instructions(runner.task.root))
     if not mutants:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
 
@@ -262,7 +278,7 @@ def check_mutants(
     if total == 0:
         return CheckResult(name, Status.SKIP, "no planted bug could be tested", details)
     summary = f"{caught} of {total} planted bugs caught"
-    details = [f"not caught: {m}" for m in survivors] + details
+    details = _by_line(survivors) + details
     if caught == 0:
         if any(m.file.path.startswith("/") and m.file.origin is None for m in survivors):
             # Planted after solve.sh ran, so output it had already made from the code is still correct

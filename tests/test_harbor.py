@@ -136,8 +136,7 @@ def test_example_with_a_separate_verifier():
     assert result[REFERENCE].summary == "3 tests pass with the reference solution"
     survivors = [d for d in result[MUTANTS].details if d.startswith("not caught")]
     assert survivors == [
-        "not caught: /app/shop/shipping.py:5: `>=` -> `>`",
-        "not caught: /app/shop/shipping.py:5: `100` -> `101`",
+        "not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`",
     ]
 
 
