@@ -1,0 +1,28 @@
+name: taskvet
+description: Check coding-agent eval tasks for weak, flaky and leaked tests
+branding:
+  icon: check-circle
+  color: blue
+inputs:
+  tasks:
+    description: Task folders to check, separated by spaces or new lines. Patterns such as tasks/* work.
+    required: true
+  runs:
+    description: Test runs per variant, to catch flaky tests
+    default: "3"
+  mutants:
+    description: Most planted bugs to try per task (0 to skip)
+    default: "20"
+runs:
+  using: composite
+  steps:
+    - name: Install taskvet
+      shell: bash
+      run: python -m pip install --quiet "$GITHUB_ACTION_PATH" pytest
+    - name: Check the tasks
+      shell: bash
+      env:
+        TASKS: ${{ inputs.tasks }}
+        RUNS: ${{ inputs.runs }}
+        MUTANTS: ${{ inputs.mutants }}
+      run: bash "$GITHUB_ACTION_PATH/action.sh"
