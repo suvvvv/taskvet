@@ -41,11 +41,18 @@ Each example is one planted bug in the reference solution, and it passes all of 
 
 **A bug in a reference solution.** In **affine-cipher**, the reference rejects the key `a = 1`, although 1 and 26 are coprime and the instructions allow it. No test uses `a = 1`, so this doesn't affect scores.
 
+**One is already fixed at the source.** Exercism has since added two-bucket tests that catch the bug above, but the benchmark's copy of the tests is older. The other six wrong solutions also pass Exercism's current tests (commit `9cdb9ea`, checked on 7 December 2026).
+
 ## What this does and doesn't show
 
 - It shows that passing these tests doesn't always mean the solution is correct. It doesn't show how often agents actually make these mistakes, or that any benchmark ranking is wrong.
 - The tests come from Exercism, where they're written to help people learn, not to grade agents. They do that job well.
 - Seven is a minimum. I only counted tasks where I could show a valid input with a wrong answer, and I didn't fully investigate every survivor.
+
+## Related work
+
+- In November 2026, [tick-ai](https://github.com/Aider-AI/polyglot-benchmark/issues/17) reported the same kind of gap in this benchmark's JavaScript tasks, including the same rest-api bug ([#24](https://github.com/Aider-AI/polyglot-benchmark/issues/24)).
+- Researchers have found weak tests in SWE-bench Verified too, and used modified solutions to strengthen them: [SWE-ABS](https://arxiv.org/abs/2603.00520) and [Probe to Generate](https://arxiv.org/abs/2604.01518).
 
 ## Reproduce it
 
