@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .mutate import Mutant, Source, solution_sources
 from .task import Task
 
 
@@ -37,10 +38,14 @@ class RunResult:
     output: str
     # test id -> passed / failed / skipped; empty if the runner isn't pytest
     tests: dict[str, str] = field(default_factory=dict)
+    reward: float | None = None  # Harbor tasks only: they are graded by reward, not exit code
+    error: str | None = None  # the run couldn't be graded, for example because solve.sh failed
 
     @property
     def passed(self) -> bool:
-        return not self.timed_out and self.exit_code == 0
+        if self.timed_out or self.error:
+            return False
+        return self.reward >= 1 if self.reward is not None else self.exit_code == 0
 
 
 def build_workspace(task: Task, variant: Variant, into: Path) -> Path:
@@ -127,3 +132,25 @@ def _parse_junit(path: Path) -> dict[str, str]:
         else:
             outcomes[test_id] = PASSED
     return outcomes
+
+
+class LocalRunner:
+    """Runs a task in taskvet's own format, in temporary directories on this machine."""
+
+    def __init__(self, task: Task):
+        self.task = task
+
+    def __enter__(self) -> "LocalRunner":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def run(self, variant: Variant, run_index: int) -> RunResult:
+        return run_tests(self.task, variant, run_index)
+
+    def run_mutant(self, mutant: Mutant, reference: RunResult) -> RunResult:
+        return run_tests(self.task, Variant.REFERENCE, 0, overrides={mutant.path: mutant.source})
+
+    def sources(self) -> list[Source]:
+        return solution_sources(self.task)

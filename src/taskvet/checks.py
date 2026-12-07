@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from .mutate import generate_mutants
-from .runner import FAILED, PASSED, RunResult, Variant, run_tests
+from .harbor import HarborRunner, HarborTask
+from .mutate import control, mutants_of
+from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
 from .task import Task
 
 
@@ -28,7 +30,7 @@ class CheckResult:
 
 @dataclass
 class Report:
-    task: Task
+    task: Task | HarborTask
     runs: int
     checks: list[CheckResult]
 
@@ -40,24 +42,38 @@ class Report:
 DEFAULT_MUTANTS = 20
 
 
-def vet(task: Task, runs: int = 3, mutants: int = DEFAULT_MUTANTS) -> Report:
+def vet(
+    task: Task | HarborTask,
+    runs: int = 3,
+    mutants: int = DEFAULT_MUTANTS,
+    progress: Callable[[str], None] = lambda step: None,
+) -> Report:
     """Run every check on the task.
 
-    Tests run ``runs`` times per variant, plus once per mutant (at most ``mutants``; 0 skips the mutation check).
+    Tests run ``runs`` times per variant, plus once per mutant (at most ``mutants``; 0 skips the mutation check)
+    and once per mutated file.
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
-    reference = [run_tests(task, Variant.REFERENCE, i) for i in range(runs)]
-    baseline = [run_tests(task, Variant.BASELINE, i) for i in range(runs)]
-    checks = [
-        check_tests_hidden(task),
-        check_reference_passes(reference),
-        check_baseline_fails(baseline),
-        check_fail_to_pass(reference[0], baseline[0]),
-        check_stable(reference, baseline),
-        check_time(task, reference),
-        check_mutants(task, reference[0], mutants),
-    ]
+    harbor = isinstance(task, HarborTask)
+    if harbor:
+        progress("building images")
+    with HarborRunner(task) if harbor else LocalRunner(task) as runner:
+        results: dict[Variant, list[RunResult]] = {Variant.REFERENCE: [], Variant.BASELINE: []}
+        for variant, done in results.items():
+            for i in range(runs):
+                progress(f"{variant.value} run {i + 1} of {runs}")
+                done.append(runner.run(variant, i))
+        reference, baseline = results[Variant.REFERENCE], results[Variant.BASELINE]
+        checks = [
+            check_harbor_tests_hidden(task) if harbor else check_tests_hidden(task),
+            check_reference_passes(reference),
+            check_baseline_fails(baseline),
+            check_fail_to_pass(reference[0], baseline[0]),
+            check_stable(reference, baseline),
+            check_time(task, reference),
+            check_mutants(runner, reference[0], mutants, progress),
+        ]
     return Report(task, runs, checks)
 
 
@@ -92,6 +108,32 @@ def check_tests_hidden(task: Task) -> CheckResult:
     return CheckResult(name, Status.PASS, "no hidden test is visible to the agent")
 
 
+def check_harbor_tests_hidden(task: HarborTask) -> CheckResult:
+    """Files in environment/ can end up in the agent's container, so tests and solution files must not be there."""
+    name = "Hidden tests are not in the starting repo"
+    if not task.environment_dir.is_dir():
+        return CheckResult(name, Status.SKIP, "the task uses a ready-made image, so there are no files to compare")
+    visible = {
+        path.read_bytes(): rel
+        for rel, path in _files(task.environment_dir).items()
+        if path.stat().st_size > 0 and path.name != "Dockerfile"
+    }
+    leaks, shared = [], []
+    for folder in (task.tests_dir, task.solution_dir):
+        for rel, path in _files(folder).items():
+            if path.name == "Dockerfile" or path.read_bytes() not in visible:
+                continue
+            line = f"{folder.name}/{rel} is identical to environment/{visible[path.read_bytes()]}"
+            is_test = path.name in ("test.sh", "solve.sh") or path.stem.startswith("test_") or path.stem.endswith("_test")
+            (leaks if is_test else shared).append(line)
+    if leaks:
+        return CheckResult(name, Status.FAIL, "the agent may be able to read the tests or the solution", leaks + shared)
+    if shared:
+        shared.append("fine for input data; a problem if the file gives away the answer")
+        return CheckResult(name, Status.WARN, "some test or solution files are also in environment/", shared)
+    return CheckResult(name, Status.PASS, "no test or solution file is in environment/")
+
+
 def _failing(run: RunResult) -> list[str]:
     return [t for t, outcome in run.tests.items() if outcome == FAILED]
 
@@ -108,7 +150,8 @@ def check_reference_passes(reference: list[RunResult]) -> CheckResult:
     if not first.passed:
         failing = _failing(first)
         details = [f"failing: {t}" for t in failing] or _tail(first.output)
-        return CheckResult(name, Status.FAIL, f"tests exit with code {first.exit_code}", details)
+        graded = f"reward {first.reward:g}" if first.reward is not None else f"tests exit with code {first.exit_code}"
+        return CheckResult(name, Status.FAIL, first.error or graded, details)
     count = f"{len(first.tests)} tests" if first.tests else "tests"
     return CheckResult(name, Status.PASS, f"{count} pass with the reference solution")
 
@@ -123,6 +166,8 @@ def check_baseline_fails(baseline: list[RunResult]) -> CheckResult:
             "every test passes on the unchanged repo, so the tests don't check the task",
             ["an agent that does nothing would score full marks"],
         )
+    if first.error:
+        return CheckResult(name, Status.WARN, f"on the unchanged repo, {first.error}", _tail(first.output))
     return CheckResult(name, Status.PASS, "the unchanged repo fails the tests")
 
 
@@ -130,7 +175,7 @@ def check_fail_to_pass(reference: RunResult, baseline: RunResult) -> CheckResult
     """Classify each test as fail-to-pass (checks the change) or pass-to-pass (regression guard)."""
     name = "Tests check the change (fail -> pass)"
     if not reference.tests:
-        return CheckResult(name, Status.SKIP, "needs per-test results (pytest only for now)")
+        return CheckResult(name, Status.SKIP, "needs per-test results (from pytest, or a CTRF report in a Harbor task)")
     fail_to_pass, pass_to_pass, broken = [], [], []
     for test, outcome in reference.tests.items():
         before = baseline.tests.get(test)
@@ -170,7 +215,7 @@ def check_stable(reference: list[RunResult], baseline: list[RunResult]) -> Check
     return CheckResult(name, Status.PASS, f"identical results over {len(reference)} runs with different hash seeds")
 
 
-def check_time(task: Task, reference: list[RunResult]) -> CheckResult:
+def check_time(task: Task | HarborTask, reference: list[RunResult]) -> CheckResult:
     name = "Tests run well within the time limit"
     slowest = max(r.duration for r in reference)
     limit = task.timeout_seconds
@@ -182,27 +227,49 @@ def check_time(task: Task, reference: list[RunResult]) -> CheckResult:
     return CheckResult(name, Status.PASS, summary)
 
 
-def check_mutants(task: Task, reference: RunResult, limit: int) -> CheckResult:
+def check_mutants(
+    runner: LocalRunner | HarborRunner, reference: RunResult, limit: int, progress: Callable[[str], None]
+) -> CheckResult:
     """Plant small bugs in the solution's changed lines; the tests should catch each one."""
     name = "Tests catch small bugs in the solution"
     if limit <= 0:
         return CheckResult(name, Status.SKIP, "disabled with --mutants 0")
     if not reference.passed:
         return CheckResult(name, Status.SKIP, "needs a passing reference solution")
-    mutants = generate_mutants(task, limit)
+    mutants = mutants_of(runner.sources(), limit)
     if not mutants:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
-    survivors = []
-    for mutant in mutants:
-        result = run_tests(task, Variant.REFERENCE, 0, overrides={mutant.path: mutant.source})
+
+    details = []
+    for file in dict.fromkeys(m.file for m in mutants):
+        if not runner.run_mutant(control(file), reference).passed:
+            details.append(f"left out {file.path}: the tests fail when it is only reformatted")
+            mutants = [m for m in mutants if m.file != file]
+
+    caught, survivors, ungraded = 0, [], 0
+    for number, mutant in enumerate(mutants, 1):
+        progress(f"planted bug {number} of {len(mutants)}")
+        result = runner.run_mutant(mutant, reference)
         if result.passed:
             survivors.append(mutant)
-    killed = len(mutants) - len(survivors)
-    summary = f"{killed} of {len(mutants)} planted bugs caught"
-    details = [f"not caught: {m}" for m in survivors]
-    if killed == 0:
+        elif result.error and result.error.startswith("solve.sh"):
+            ungraded += 1  # the bug broke solve.sh itself, so the tests never saw it
+        else:
+            caught += 1
+    if ungraded:
+        details.append(f"{ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
+    total = caught + len(survivors)
+    if total == 0:
+        return CheckResult(name, Status.SKIP, "no planted bug could be tested", details)
+    summary = f"{caught} of {total} planted bugs caught"
+    details = [f"not caught: {m}" for m in survivors] + details
+    if caught == 0:
+        if any(m.file.path.startswith("/") and m.file.origin is None for m in survivors):
+            # Planted after solve.sh ran, so output it had already made from the code is still correct
+            details.append("the tests may only check output that solve.sh had already made")
+            return CheckResult(name, Status.WARN, summary, details)
         return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
     if survivors:
         details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
         return CheckResult(name, Status.WARN, summary, details)
-    return CheckResult(name, Status.PASS, summary)
+    return CheckResult(name, Status.PASS, summary, details)

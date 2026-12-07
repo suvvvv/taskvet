@@ -1,0 +1,436 @@
+"""Tasks in the Harbor format, which Terminal-Bench uses. They run in Docker.
+
+    my-task/
+        task.toml
+        instruction.md
+        environment/   Dockerfile for the container the agent works in
+        solution/      solve.sh, which turns that container into a solved one
+        tests/         test.sh, which writes a reward to /logs/verifier/
+
+Every run starts from a fresh container, as in a Harbor trial: run solve.sh (for
+the reference), then test.sh, either in the same container or in a separate
+verifier container that only gets the task's artifacts.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import tomllib
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from . import docker
+from .mutate import Mutant, Source
+from .runner import FAILED, PASSED, SKIPPED, RunResult, Variant
+from .task import TaskError
+
+_TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
+# Where installing packages, or Python itself, puts Python files: hidden folders such as ~/.local and .venv,
+# lib/python3.x and system folders. They aren't the solution's own code.
+_INSTALLED = re.compile(r"/(site-packages|dist-packages|node_modules|lib/python3[^/]*|\.[^/]+)/|^/(usr|lib|proc|sys|tmp)/")
+_OWN_FOLDERS = ("/solution", "/tests", "/logs")
+
+
+@dataclass(frozen=True)
+class Artifact:
+    source: str
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Box:
+    """One container definition: the agent's or a separate verifier's."""
+
+    image: str | None  # a ready-made image, or None to build from ``context``
+    context: Path
+    build_timeout: float
+    options: dict  # keyword arguments for docker.Container
+    online: bool
+
+
+@dataclass(frozen=True)
+class HarborTask:
+    root: Path
+    name: str
+    timeout_seconds: float  # for test.sh
+    solve_timeout: float | None
+    agent: Box
+    verifier: Box | None  # None: test.sh runs in the agent's container
+    tests_in_image: bool
+    artifacts: tuple[Artifact, ...]
+    solve_online: bool
+    verify_online: bool
+    solve_user: str | None
+    verify_user: str | None
+    solve_env: dict[str, str]
+    verify_env: dict[str, str]
+    notes: tuple[str, ...] = field(default=())
+
+    @property
+    def environment_dir(self) -> Path:
+        return self.root / "environment"
+
+    @property
+    def solution_dir(self) -> Path:
+        return self.root / "solution"
+
+    @property
+    def tests_dir(self) -> Path:
+        return self.root / "tests"
+
+    @classmethod
+    def load(cls, root: Path, allowed_env: tuple[str, ...] = ()) -> "HarborTask":
+        config_path = root / "task.toml"
+        try:
+            config = tomllib.loads(config_path.read_text())
+        except tomllib.TOMLDecodeError as e:
+            raise TaskError(f"{config_path}: {e}") from e
+
+        def unsupported(what: str) -> TaskError:
+            return TaskError(f"{root}: {what} not supported yet")
+
+        agent, verifier = config.get("agent", {}), config.get("verifier", {})
+        environment = config.get("environment", {})
+        own_environment = verifier.get("environment")
+        if config.get("steps"):
+            raise unsupported("multi-step tasks are")
+        if verifier.get("collect"):
+            raise unsupported("[[verifier.collect]] commands are")
+        for settings in (environment, own_environment or {}):
+            if str(settings.get("os", "linux")).lower() != "linux":
+                raise unsupported("Windows tasks are")
+            if settings.get("healthcheck"):
+                raise unsupported("environment health checks are")
+            if settings.get("gpus") or settings.get("tpu"):
+                raise unsupported("GPU and TPU tasks are")
+        for folder in ("environment", "tests"):
+            if (root / folder / "docker-compose.yaml").is_file():
+                raise unsupported("tasks with a docker-compose.yaml are")
+        for script in ("solution/solve.sh", "tests/test.sh"):
+            if not (root / script).is_file():
+                raise TaskError(f"{root} has no {script}")
+
+        def resolve(values: dict) -> dict[str, str]:
+            return {key: _resolve(root, str(value), allowed_env) for key, value in values.items()}
+
+        notes = []
+
+        def online(*modes: str | None) -> bool:
+            mode = next(m for m in modes if m is not None)
+            if mode == "allowlist" and not notes:
+                notes.append("the network allowlist is not enforced: containers get full network access")
+            return mode != "no-network"
+
+        def box(settings: dict, image: str | None, context: Path) -> Box:
+            if image is None and not (context / "Dockerfile").is_file():
+                raise TaskError(f"{root}: no docker_image, and no Dockerfile in {context.name}/")
+            options = {
+                "env": resolve(settings.get("env", {})),
+                "workdir": settings.get("workdir"),
+                "cpus": settings.get("cpus"),
+                "memory_mb": settings.get("memory_mb") or _megabytes(settings.get("memory")),
+            }
+            return Box(image, context, settings.get("build_timeout_sec", 600), options, online(_network(settings)))
+
+        agent_image = environment.get("docker_image")
+        agent_box = box(environment, agent_image, root / "environment")
+
+        mode = verifier.get("environment_mode") or ("shared" if own_environment is None else "separate")
+        if mode == "shared" and own_environment is not None:
+            raise TaskError(f'{config_path}: environment_mode = "shared" conflicts with [verifier.environment]')
+        verifier_box, tests_in_image = None, False
+        if mode == "separate":
+            settings = environment if own_environment is None else own_environment
+            image = (own_environment or {}).get("docker_image")
+            tests_in_image = bool(image) or (root / "tests" / "Dockerfile").is_file()
+            if tests_in_image:
+                verifier_box = box(settings, image, root / "tests")
+            else:
+                verifier_box = box(settings, agent_image, root / "environment")
+
+        artifacts = [Artifact("/logs/artifacts")]
+        for item in config.get("artifacts", []):
+            item = {"source": item} if isinstance(item, str) else item
+            if item.get("service", "main") != "main":
+                raise unsupported("artifacts from other services are")
+            artifacts.append(Artifact(item["source"].rstrip("/"), tuple(item.get("exclude", ()))))
+
+        base = "public" if agent_box.online else "no-network"
+        verify_base = base if verifier_box is None else ("public" if verifier_box.online else "no-network")
+        return cls(
+            root=root,
+            name=config.get("task", {}).get("name") or root.name,
+            timeout_seconds=float(verifier.get("timeout_sec", 600)),
+            solve_timeout=agent.get("timeout_sec"),
+            agent=agent_box,
+            verifier=verifier_box,
+            tests_in_image=tests_in_image,
+            artifacts=tuple(artifacts),
+            solve_online=online(agent.get("network_mode"), base),
+            verify_online=online(verifier.get("network_mode"), verify_base),
+            solve_user=_text(agent.get("user")),
+            verify_user=_text(verifier.get("user")),
+            solve_env={"DEBIAN_FRONTEND": "noninteractive", **resolve(config.get("solution", {}).get("env", {}))},
+            verify_env=resolve(verifier.get("env", {})),
+            notes=tuple(notes),
+        )
+
+
+def _text(value) -> str | None:
+    return None if value is None else str(value)
+
+
+def _network(settings: dict) -> str:
+    if "network_mode" in settings:
+        return settings["network_mode"]
+    return "no-network" if settings.get("allow_internet") is False else "public"  # the older field
+
+
+def _megabytes(size: str | None) -> int | None:
+    """The older ``memory = "2G"`` form."""
+    if not size:
+        return None
+    units = {"G": 1024, "M": 1, "K": 1 / 1024}
+    try:
+        return int(float(size[:-1]) * units[size[-1].upper()])
+    except (KeyError, ValueError):
+        raise TaskError(f"invalid memory size {size!r}") from None
+
+
+def _resolve(root: Path, value: str, allowed: tuple[str, ...]) -> str:
+    """Fill in ``${NAME}``. A task can only read the host variables the user named with --env."""
+    match = _TEMPLATE.fullmatch(value)
+    if not match:
+        return value
+    name, default = match.groups()
+    if name in allowed and name in os.environ:
+        return os.environ[name]
+    if default is not None:
+        return default
+    raise TaskError(f"{root} needs the environment variable {name}: set it and pass --env {name}")
+
+
+class HarborRunner:
+    """Runs a Harbor task. Builds its images on entry and removes them on exit."""
+
+    def __init__(self, task: HarborTask):
+        self.task = task
+        self._images: dict[Path | str, str] = {}
+        self._built: list[str] = []
+        self._solve_seconds = 0.0
+        self._sources: list[Source] = []
+
+    def __enter__(self) -> "HarborRunner":
+        self._cpus = docker.cpu_count()
+        try:
+            for box in filter(None, (self.task.agent, self.task.verifier)):
+                if box.image is None and box.context not in self._images:
+                    tag = f"taskvet-{uuid.uuid4().hex[:12]}"
+                    docker.build(box.context, tag, box.build_timeout)
+                    self._built.append(tag)
+                    self._images[box.context] = tag
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for tag in self._built:
+            docker.remove_image(tag)
+
+    def _start(self, box: Box, online: bool) -> docker.Container:
+        options = dict(box.options)
+        if options["cpus"]:
+            options["cpus"] = min(options["cpus"], self._cpus)
+        container = docker.Container(box.image or self._images[box.context], network=online, **options)
+        try:
+            container.must_exec("mkdir", "-p", "/logs/agent", "/logs/verifier", "/logs/artifacts")
+            container.must_exec("chmod", "777", "/logs/agent", "/logs/verifier", "/logs/artifacts")
+        except BaseException:
+            container.__exit__()
+            raise
+        return container
+
+    def run(self, variant: Variant, run_index: int) -> RunResult:
+        return self._trial(variant, run_index)
+
+    def run_mutant(self, mutant: Mutant, reference: RunResult) -> RunResult:
+        # A planted bug can loop forever, so don't wait for the task's full limits
+        return self._trial(
+            Variant.REFERENCE,
+            0,
+            mutant,
+            solve_limit=max(30.0, 10 * self._solve_seconds),
+            verify_limit=max(30.0, 10 * reference.duration),
+        )
+
+    def _trial(
+        self,
+        variant: Variant,
+        run_index: int,
+        mutant: Mutant | None = None,
+        solve_limit: float = math.inf,
+        verify_limit: float = math.inf,
+    ) -> RunResult:
+        task = self.task
+        seed = {"PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
+        shared = task.verifier is None
+        with self._start(task.agent, task.solve_online or (shared and task.verify_online)) as agent:
+            if variant is Variant.REFERENCE:
+                agent.set_network(task.solve_online)
+                replace = {}
+                if mutant and mutant.file.origin:
+                    replace = {mutant.file.origin: self._planted(mutant)}
+                agent.put(docker.tar_folder(task.solution_dir, replace), "/solution")
+                agent.must_exec("chmod", "+x", "/solution/solve.sh")
+                limit = min(task.solve_timeout or math.inf, solve_limit)
+                solved = agent.exec(
+                    "bash", "-c", "/solution/solve.sh",
+                    user=task.solve_user,
+                    env={**seed, **task.solve_env},
+                    timeout=None if limit == math.inf else limit,
+                )
+                if solved.exit_code != 0:
+                    how = f"took longer than {limit:g}s" if solved.timed_out else f"exited with code {solved.exit_code}"
+                    return RunResult(
+                        variant, run_index, solved.exit_code, 0.0, False, solved.output, error=f"solve.sh {how}"
+                    )
+                if mutant and not mutant.file.origin:
+                    agent.write(mutant.path, mutant.source)
+                if mutant is None and not self._solve_seconds:
+                    self._solve_seconds = solved.duration
+                    self._sources = self._find_sources(agent)
+            if shared:
+                agent.set_network(task.verify_online)
+                return self._verify(agent, variant, run_index, seed, verify_limit)
+            with self._start(task.verifier, task.verify_online) as verifier:
+                for artifact in task.artifacts:
+                    data = agent.get(artifact.source)
+                    if data is not None:
+                        parent = str(PurePosixPath(artifact.source).parent)
+                        verifier.put(docker.sanitize(data, list(artifact.exclude)), parent)
+                return self._verify(verifier, variant, run_index, seed, verify_limit)
+
+    def _verify(
+        self, container: docker.Container, variant: Variant, run_index: int, seed: dict[str, str], limit: float
+    ) -> RunResult:
+        task = self.task
+        container.must_exec("rm", "-f", "/logs/verifier/reward.txt", "/logs/verifier/reward.json")
+        if not task.tests_in_image:
+            container.put(docker.tar_folder(task.tests_dir), "/tests")
+        container.must_exec("chmod", "+x", "/tests/test.sh")
+        done = container.exec(
+            "bash", "-c", "/tests/test.sh",
+            user=task.verify_user,
+            env={**seed, **task.verify_env},
+            timeout=min(task.timeout_seconds, limit),
+        )
+        result = RunResult(variant, run_index, done.exit_code, done.duration, done.timed_out, done.output)
+        if done.timed_out:
+            result.reward = 0.0
+            return result
+        result.reward, result.error = _reward(
+            container.read("/logs/verifier/reward.json"), container.read("/logs/verifier/reward.txt")
+        )
+        result.tests = _ctrf(container.read("/logs/verifier/ctrf.json"))
+        return result
+
+    def _find_sources(self, agent: docker.Container) -> list[Source]:
+        """The Python code the solution is made of, and how to plant a bug in it.
+
+        First choice: Python files solve.sh added or changed. If such a file comes
+        word for word from solution/, bugs are planted there, before solve.sh runs, so
+        anything solve.sh makes with the code is affected too. Otherwise (a patch, for
+        example) they are planted after solve.sh.
+
+        If there are none, solve.sh probably runs a script to make the answer: use
+        the scripts in solution/.
+        """
+        texts = {}
+        for path in sorted(self.task.solution_dir.rglob("*")):
+            if path.is_file():
+                try:
+                    texts[path.relative_to(self.task.solution_dir).as_posix()] = path.read_text()
+                except UnicodeDecodeError:
+                    pass
+
+        changed = [
+            p for p in agent.changed_files()
+            if p.endswith(".py") and not any(PurePosixPath(p).is_relative_to(own) for own in _OWN_FOLDERS)
+        ]
+        sources = []
+        if changed:
+            with self._start(self.task.agent, False) as untouched:
+                for path in sorted(changed):
+                    after = _decode(agent.read(path))
+                    if not after or not after.strip():
+                        continue
+                    origin = next((rel for rel, text in texts.items() if text.count(after.strip()) == 1), None)
+                    if origin is None and (_INSTALLED.search(path) or not self._graded(path)):
+                        continue
+                    before = _decode(untouched.read(path))
+                    if before != after:
+                        sources.append(Source(path, before, after, origin))
+        if not sources:
+            sources = [Source(f"solution/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
+        return sources
+
+    def _graded(self, path: str) -> bool:
+        """Whether the verifier sees this file of the agent's container."""
+        if self.task.verifier is None:
+            return True
+        return any(PurePosixPath(path).is_relative_to(a.source) for a in self.task.artifacts)
+
+    def _planted(self, mutant: Mutant) -> str:
+        text = (self.task.solution_dir / mutant.file.origin).read_text()
+        return text.replace(mutant.file.after.strip(), mutant.source.strip())
+
+    def sources(self) -> list[Source]:
+        """Known after the first reference run."""
+        return self._sources
+
+
+def _decode(data: bytes | None) -> str | None:
+    if data is None:
+        return None
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def _reward(json_file: bytes | None, text_file: bytes | None) -> tuple[float | None, str | None]:
+    """The reward and, if there isn't a valid one, what's wrong.
+
+    With several metrics, ``reward`` counts if there is one, otherwise the lowest.
+    """
+    try:
+        if json_file is not None:
+            values = json.loads(json_file)
+            if isinstance(values, dict):
+                values = [values["reward"]] if "reward" in values else list(values.values())
+            else:
+                values = [values]
+        elif text_file is not None:
+            values = [float(text_file)]
+        else:
+            return None, "test.sh wrote no reward"
+        if values and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+            return float(min(values)), None
+    except ValueError:
+        pass
+    return None, "test.sh wrote an invalid reward"
+
+
+def _ctrf(data: bytes | None) -> dict[str, str]:
+    """Per-test results from a CTRF report, which Harbor's test template writes."""
+    try:
+        tests = json.loads(data or b"{}")["results"]["tests"]
+        outcomes = {"passed": PASSED, "failed": FAILED}
+        return {test["name"]: outcomes.get(test["status"], SKIPPED) for test in tests}
+    except (ValueError, KeyError, TypeError):
+        return {}

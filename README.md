@@ -4,7 +4,7 @@
 
 A coding task for evaluating or training an AI agent is usually three things: a repo to start from, a reference solution, and hidden tests that decide whether the agent succeeded. When any of these is subtly broken, the task quietly gives wrong scores. An agent that does nothing can get full marks, a correct agent can fail by bad luck, or the agent can simply read the answer.
 
-These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task.
+These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, and with a simple format of its own.
 
 ```
 $ taskvet check examples/flaky --runs 5
@@ -65,7 +65,9 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 
 An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both survivors.
 
-Every run builds a fresh copy of the task in a temporary directory, so runs can't affect each other.
+Before planting bugs in a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
+
+Every run starts from a fresh copy of the task, so runs can't affect each other.
 
 ## Study: 34 tasks from a real benchmark
 
@@ -79,7 +81,44 @@ Python 3.11 or later.
 pip install git+https://github.com/suvvvv/taskvet
 ```
 
-## Task layout
+## Harbor and Terminal-Bench tasks
+
+taskvet also checks tasks in the [Harbor](https://github.com/harbor-framework/harbor) format, which Terminal-Bench uses. It needs Docker, but not Harbor itself.
+
+```
+$ taskvet check examples/harbor-weak-boundary-test
+taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
+
+  ✓ PASS  Hidden tests are not in the starting repo: no test or solution file is in environment/
+  ✓ PASS  Reference solution passes: 3 tests pass with the reference solution
+  ✓ PASS  Tests fail without the solution: the unchanged repo fails the tests
+  ✓ PASS  Tests check the change (fail -> pass): 2 test(s) go from failing to passing
+           fail -> pass: test_shipping.py::test_members_pay_half
+           fail -> pass: test_shipping.py::test_large_order_ships_free
+           1 test(s) pass both before and after (regression guards)
+  ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
+  ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
+  ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught
+           not caught: /app/shop/shipping.py:5: `>=` -> `>`
+           not caught: /app/shop/shipping.py:5: `100` -> `101`
+           each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+
+0 failed, 1 warning(s)
+```
+
+The oracle passes and doing nothing fails, so this task looks fine. But the instruction says orders of 100 *or more* ship free, and no test uses exactly 100.
+
+Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, the lowest one counts.
+
+taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if there is none, in the Python scripts in `solution/`.
+
+**Safety.** The task's code only runs in containers. No host folder is mounted, and a task can't read your environment variables unless you name them with `--env NAME`. Containers can use the network unless the task turns it off, and Docker is not a perfect sandbox, so look at a task from someone you don't know before you run it.
+
+**Not supported yet:** multi-step tasks, `docker-compose.yaml`, health checks, GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code.
+
+## taskvet's own task format
+
+For small Python tasks that don't need a container. **These run directly on your machine**, so only use this format for code you trust.
 
 ```
 my-task/
@@ -111,17 +150,19 @@ taskvet check path/to/task                  # 3 runs per variant
 taskvet check tasks/* --runs 10             # more runs catch rarer flakes
 taskvet check path/to/task --mutants 50     # try more planted bugs (default 20, 0 to skip)
 taskvet check path/to/task --json           # machine-readable report
+taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 ```
 
-The exit code is `0` when no check fails, `1` when one does, and `2` for an invalid task. That makes it easy to use in CI for a repository of tasks.
+The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked. That makes it easy to use in CI for a repository of tasks.
 
 The [`examples/`](examples) folder has one good task and one task for each kind of bug.
 
 ## Roadmap
 
-- Run tasks in a container with networking off, to catch tests that need the internet
+- Harbor: multi-step tasks and `docker-compose.yaml`
+- Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
-- Go, JavaScript and Java test runners
+- Planting bugs in Go, JavaScript and Java
 - A GitHub Action
 
 Ideas and bug reports are welcome. Please open an issue.

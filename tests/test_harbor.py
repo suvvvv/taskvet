@@ -1,0 +1,244 @@
+"""Harbor tasks: loading them, and running them in Docker (skipped where Docker isn't running)."""
+
+import io
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from taskvet.checks import Status, vet
+from taskvet.cli import load_task, main
+from taskvet.docker import sanitize
+from taskvet.harbor import HarborTask, _ctrf, _reward
+from taskvet.task import TaskError
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "harbor-weak-boundary-test"
+IMAGE = "python:3.12-slim"
+
+HIDDEN = "Hidden tests are not in the starting repo"
+REFERENCE = "Reference solution passes"
+BASELINE = "Tests fail without the solution"
+MUTANTS = "Tests catch small bugs in the solution"
+
+
+def docker_runs() -> bool:
+    return bool(shutil.which("docker")) and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+needs_docker = pytest.mark.skipif(not docker_runs(), reason="Docker isn't running")
+
+
+def make_task(root: Path, solve: str, test: str, config: str = "", solution: dict | None = None, app: dict | None = None):
+    """A task that grades in the agent's container: ``test`` is a shell condition that decides the reward."""
+    files = {
+        "task.toml": config,
+        "environment/Dockerfile": f"FROM {IMAGE}\nWORKDIR /app\nCOPY . /app/\n",
+        "solution/solve.sh": f"#!/bin/bash\nset -e\n{solve}\n",
+        "tests/test.sh": f"#!/bin/bash\nif {test}; then r=1; else r=0; fi\necho $r > /logs/verifier/reward.txt\n",
+        **{f"solution/{name}": text for name, text in (solution or {}).items()},
+        **{f"environment/{name}": text for name, text in (app or {}).items()},
+    }
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return root
+
+
+def checks(root: Path, runs: int = 1, mutants: int = 20) -> dict:
+    return {c.name: c for c in vet(load_task(str(root)), runs=runs, mutants=mutants).checks}
+
+
+# Loading
+
+
+def test_both_formats_are_recognised():
+    assert isinstance(load_task(str(EXAMPLE)), HarborTask)
+    assert not isinstance(load_task(str(EXAMPLE.parent / "good")), HarborTask)
+
+
+def test_multi_step_tasks_without_shared_tests_are_still_harbor_tasks(tmp_path):
+    (tmp_path / "steps").mkdir()
+    (tmp_path / "task.toml").write_text('[[steps]]\nname = "one"')
+    with pytest.raises(TaskError, match="multi-step"):
+        load_task(str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        ('[[steps]]\nname = "one"', "multi-step"),
+        ('[environment]\nos = "windows"', "Windows"),
+        ("[environment]\ngpus = 1", "GPU"),
+        ('[verifier]\nenvironment_mode = "shared"\n[verifier.environment]\ncpus = 1', "conflicts"),
+    ],
+)
+def test_unsupported_and_invalid_tasks_say_why(tmp_path, config, message):
+    with pytest.raises(TaskError, match=message):
+        load_task(str(make_task(tmp_path, "true", "true", config)))
+
+
+def test_compose_tasks_are_rejected(tmp_path):
+    make_task(tmp_path, "true", "true", app={"docker-compose.yaml": "services: {}"})
+    with pytest.raises(TaskError, match="docker-compose"):
+        load_task(str(tmp_path))
+
+
+def test_a_task_only_reads_host_variables_the_user_names(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_KEY", "secret")
+    root = str(make_task(tmp_path, "true", "true", '[verifier.env]\nKEY = "${MY_KEY}"\nOTHER = "${NOPE:-fallback}"'))
+    with pytest.raises(TaskError, match="--env MY_KEY"):
+        load_task(root)
+    assert load_task(root, ("MY_KEY",)).verify_env == {"KEY": "secret", "OTHER": "fallback"}
+
+
+def test_older_fields_are_understood(tmp_path):
+    task = load_task(str(make_task(tmp_path, "true", "true", '[environment]\nallow_internet = false\nmemory = "2G"')))
+    assert not task.solve_online and not task.verify_online
+    assert task.agent.options["memory_mb"] == 2048
+
+
+def test_reward_files():
+    assert _reward(None, b"1\n") == (1.0, None)
+    assert _reward(b'{"reward": 1, "speed": 0.2}', b"0") == (1.0, None)
+    assert _reward(b'{"a": 1, "b": 0.5}', None) == (0.5, None)
+    for bad in (_reward(None, None), _reward(None, b""), _reward(b'{"reward": "yes"}', None), _reward(b"{}", None)):
+        assert bad[0] is None and bad[1]
+
+
+def test_missing_or_odd_ctrf_reports_give_no_results():
+    assert _ctrf(None) == _ctrf(b"not json") == _ctrf(b"[]") == {}
+
+
+def test_artifacts_lose_links_that_point_outside():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, link in (("out/ok.txt", None), ("out/skip.tmp", None), ("out/answer", "/tests/expected.txt")):
+            info = tarfile.TarInfo(name)
+            info.mode = 0o4755
+            if link:
+                info.type, info.linkname = tarfile.SYMTYPE, link
+            tar.addfile(info)
+    with tarfile.open(fileobj=io.BytesIO(sanitize(buffer.getvalue(), ["*.tmp"]))) as tar:
+        assert tar.getnames() == ["out/ok.txt"]
+        assert not tar.getmember("out/ok.txt").mode & 0o4000
+
+
+# Running
+
+
+@needs_docker
+def test_example_with_a_separate_verifier():
+    result = checks(EXAMPLE, runs=2)
+    assert {name for name, c in result.items() if c.status is not Status.PASS} == {MUTANTS}
+    assert result[REFERENCE].summary == "3 tests pass with the reference solution"
+    survivors = [d for d in result[MUTANTS].details if d.startswith("not caught")]
+    assert survivors == [
+        "not caught: /app/shop/shipping.py:5: `>=` -> `>`",
+        "not caught: /app/shop/shipping.py:5: `100` -> `101`",
+    ]
+
+
+@needs_docker
+def test_code_changed_by_a_command_is_mutated_after_solving(tmp_path):
+    make_task(
+        tmp_path,
+        "sed -i 's/a - b/a + b/' /app/calc.py",
+        'python -c "from calc import add; assert add(2, 3) == 5"',
+        app={"calc.py": "LIMIT = 10\n\ndef add(a, b):\n    return a - b\n"},
+    )
+    result = checks(tmp_path)[MUTANTS]
+    assert (result.status, result.summary) == (Status.PASS, "2 of 2 planted bugs caught")
+
+
+@needs_docker
+@pytest.mark.parametrize(
+    "solve, solution",
+    [
+        ("python /solution/make.py", {"make.py": "open('/app/out.txt', 'w').write(str(6 * 7))\n"}),
+        ("cat > make.py << 'EOF'\nopen('/app/out.txt', 'w').write(str(6 * 7))\nEOF\npython make.py", {}),
+    ],
+    ids=["script-in-solution", "heredoc"],
+)
+def test_bugs_reach_output_that_solve_sh_makes(tmp_path, solve, solution):
+    make_task(tmp_path, solve, '[ "$(cat out.txt)" = 42 ]', solution=solution)
+    result = checks(tmp_path)[MUTANTS]
+    assert "not caught" not in " ".join(result.details)
+    assert result.status is Status.PASS
+
+
+@needs_docker
+def test_installed_packages_are_not_the_solution(tmp_path):
+    make_task(
+        tmp_path,
+        "mkdir -p /root/.local/share/lib venv/lib/python3.12/site-packages\n"
+        "printf 'x %s 1' = | tee /root/.local/share/lib/a.py venv/lib/python3.12/site-packages/b.py\n"
+        "echo 'y = 2' > own.py",
+        'python -c "from own import y; assert y == 2"',
+    )
+    assert checks(tmp_path)[MUTANTS].summary == "1 of 1 planted bugs caught"
+
+
+@needs_docker
+def test_code_that_only_passes_word_for_word_is_left_out(tmp_path):
+    make_task(
+        tmp_path,
+        "cp /solution/a.py /app/a.py",
+        "cmp -s a.py /solution/a.py && grep -q '# kept' a.py",
+        solution={"a.py": "x = 1  # kept\n"},
+    )
+    result = checks(tmp_path)[MUTANTS]
+    assert result.status is Status.SKIP
+    assert "only reformatted" in result.details[0]
+
+
+@needs_docker
+def test_failing_solution_and_tests_that_pass_anyway(tmp_path):
+    result = checks(make_task(tmp_path, "exit 3", "true"))
+    assert result[REFERENCE].summary == "solve.sh exited with code 3"
+    assert result[BASELINE].status is Status.FAIL
+
+
+@needs_docker
+def test_missing_reward_is_reported(tmp_path):
+    make_task(tmp_path, "true", "true")
+    (tmp_path / "tests" / "test.sh").write_text("#!/bin/bash\nexit 0\n")
+    result = checks(tmp_path)
+    assert (result[REFERENCE].status, result[REFERENCE].summary) == (Status.FAIL, "test.sh wrote no reward")
+    assert result[BASELINE].status is Status.WARN
+
+
+@needs_docker
+def test_tests_copied_into_the_environment_are_caught(tmp_path):
+    make_task(tmp_path, "true", "true", app={"check.sh": "placeholder"})
+    shutil.copy(tmp_path / "tests" / "test.sh", tmp_path / "environment" / "check.sh")
+    assert checks(tmp_path)[HIDDEN].status is Status.FAIL
+
+
+@needs_docker
+def test_each_phase_gets_the_network_it_asks_for(tmp_path):
+    # An interface other than loopback means the container is connected
+    make_task(
+        tmp_path,
+        "ls /sys/class/net | grep -q eth && touch /app/solved-online",
+        "[ -e solved-online ] && ! ls /sys/class/net | grep -q eth",
+        '[verifier]\nnetwork_mode = "no-network"',
+    )
+    assert checks(tmp_path)[REFERENCE].status is Status.PASS
+
+
+@needs_docker
+def test_nothing_is_left_behind_and_one_bad_task_does_not_stop_the_rest(tmp_path, capsys):
+    def on_docker():  # containers and images that belong to taskvet
+        listings = (["images", "-q", "taskvet-*"], ["ps", "-aq", "--filter", "label=taskvet"])
+        return [subprocess.run(["docker", *args], capture_output=True, text=True).stdout for args in listings]
+
+    before = on_docker()
+    good = make_task(tmp_path / "good", "touch done", "[ -e done ]")
+    bad = make_task(tmp_path / "bad", "true", "true", '[[steps]]\nname = "one"')
+    assert main(["check", str(bad), str(good), "--runs", "1"]) == 2
+    captured = capsys.readouterr()
+    assert "multi-step" in captured.err and "All checks passed" in captured.out
+    assert on_docker() == before

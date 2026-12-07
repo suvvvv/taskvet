@@ -30,11 +30,22 @@ _SYMBOLS = {
 
 
 @dataclass(frozen=True)
+class Source:
+    """A Python file that the solution adds or changes."""
+
+    path: str  # relative to the workspace root, or absolute in a container
+    before: str | None  # None for a new file
+    after: str
+    origin: str | None = None  # Harbor only: the file in solution/ that contains this code
+
+
+@dataclass(frozen=True)
 class Mutant:
-    path: str  # relative to the workspace root
+    path: str
     line: int
     description: str
     source: str  # the whole mutated file
+    file: Source
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}: {self.description}"
@@ -137,34 +148,48 @@ def _changed_lines(before: str | None, after: str) -> set[int]:
     return changed
 
 
-def _mutants_of_file(path: str, before: str | None, after: str) -> list[Mutant]:
+def _sites(file: Source) -> list[tuple[int, str]]:
+    """The line and description of every bug that can be planted in the file."""
     try:
-        tree = ast.parse(after)
+        tree = ast.parse(file.after)
     except SyntaxError:
         return []
-    changed = _changed_lines(before, after)
-    survey = _Mutator(changed)
+    survey = _Mutator(_changed_lines(file.before, file.after))
     survey.visit(tree)
-    mutants = []
-    for index, (line, description) in enumerate(survey.sites):
-        mutator = _Mutator(changed, target=index)
-        mutated = mutator.visit(ast.parse(after))
-        source = ast.unparse(ast.fix_missing_locations(mutated))
-        mutants.append(Mutant(path, line, description, source + "\n"))
-    return mutants
+    return survey.sites
 
 
-def generate_mutants(task: Task, limit: int) -> list[Mutant]:
-    """Mutants of every Python file the solution adds or changes, spread evenly if there are more than ``limit``."""
-    mutants: list[Mutant] = []
+def _plant(file: Source, index: int, line: int, description: str) -> Mutant:
+    mutator = _Mutator(_changed_lines(file.before, file.after), target=index)
+    mutated = mutator.visit(ast.parse(file.after))
+    source = ast.unparse(ast.fix_missing_locations(mutated))
+    return Mutant(file.path, line, description, source + "\n", file)
+
+
+def control(file: Source) -> Mutant:
+    """The file with no bug, rewritten the way mutants are. If the tests fail on it, its mutants prove nothing."""
+    return Mutant(file.path, 0, "no change", ast.unparse(ast.parse(file.after)) + "\n", file)
+
+
+def solution_sources(task: Task) -> list[Source]:
+    sources = []
     for path in sorted(task.solution_dir.rglob("*.py")):
         rel = path.relative_to(task.solution_dir).as_posix()
         original = task.repo_dir / rel
-        before = original.read_text() if original.is_file() else None
-        mutants += _mutants_of_file(rel, before, path.read_text())
+        sources.append(Source(rel, original.read_text() if original.is_file() else None, path.read_text()))
+    return sources
+
+
+def mutants_of(sources: list[Source], limit: int) -> list[Mutant]:
+    """Mutants of every file, spread evenly if there are more than ``limit``."""
     if limit <= 0:
         return []
-    if len(mutants) > limit:
-        step = len(mutants) / limit
-        mutants = [mutants[int(i * step)] for i in range(limit)]
-    return mutants
+    sites = [(file, i, *site) for file in sources for i, site in enumerate(_sites(file))]
+    if len(sites) > limit:
+        step = len(sites) / limit
+        sites = [sites[int(i * step)] for i in range(limit)]
+    return [_plant(*site) for site in sites]
+
+
+def generate_mutants(task: Task, limit: int) -> list[Mutant]:
+    return mutants_of(solution_sources(task), limit)
