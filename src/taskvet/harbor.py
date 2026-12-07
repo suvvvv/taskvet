@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 
 from . import compose, docker
 from .mutate import Mutant, Source
-from .runner import FAILED, PASSED, SKIPPED, RunResult, Variant
+from .runner import FAILED, PASSED, SKIPPED, RunResult, Variant, mutant_limit
 from .task import TaskError
 
 _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
@@ -271,9 +271,13 @@ class HarborRunner:
         self._projects: dict[int, dict] = {}  # checked compose files, by the id of their Box
         self._solve_seconds = 0.0
         self._sources: list[Source] = []
+        self._running: list[docker.Container] = []
+        self._stopped = False
 
     def __enter__(self) -> "HarborRunner":
         self._cpus = docker.cpu_count()
+        needed = max(box.options["cpus"] or 1 for box in (self.task.agent, self.task.verifier) if box)
+        self.capacity = min(4, max(1, int(self._cpus / needed)))  # runs at the same time
         try:
             for box in filter(None, (self.task.agent, self.task.verifier)):
                 if box.composed:
@@ -321,7 +325,10 @@ class HarborRunner:
                 options["cpus"] = min(options["cpus"], self._cpus)
             image = box.image or self._images[_dockerfile(box)]
             container = docker.Container(image, network=any(phases), **options)
+        self._running.append(container)
         try:
+            if self._stopped:
+                raise docker.DockerError("stopped")
             if box.health:
                 _wait_until_healthy(container, box.health)
             container.must_exec("mkdir", "-p", "/logs/agent", "/logs/verifier", "/logs/artifacts")
@@ -339,14 +346,20 @@ class HarborRunner:
         return self._trial(variant, run_index)
 
     def run_mutant(self, mutant: Mutant, reference: RunResult) -> RunResult:
-        # A planted bug can loop forever, so don't wait for the task's full limits
         return self._trial(
             Variant.REFERENCE,
             0,
             mutant,
-            solve_limit=max(30.0, 10 * self._solve_seconds),
-            verify_limit=max(30.0, 10 * reference.duration),
+            solve_limit=mutant_limit(self._solve_seconds),
+            verify_limit=mutant_limit(reference.duration),
         )
+
+    def stop(self) -> None:
+        """End the runs in progress in other threads, by removing their containers."""
+        self._stopped = True
+        for container in list(self._running):
+            if not container.removed:
+                container.__exit__()
 
     def _trial(
         self,

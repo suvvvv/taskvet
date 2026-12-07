@@ -75,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
         help=f"most planted bugs to try, one test run each (default {DEFAULT_MUTANTS}, 0 to skip)",
     )
     check.add_argument(
+        "--jobs", type=int, help="planted bugs to test at the same time (default: up to 4, depending on the CPUs)"
+    )
+    check.add_argument(
         "--env",
         action="append",
         default=[],
@@ -91,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in args.tasks:
         try:
             task = load_task(path, tuple(args.env))
-            reports.append(vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}")))
+            reports.append(vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs))
         except (TaskError, ValueError) as e:
             _show("")
             print(f"taskvet: {e}", file=sys.stderr)

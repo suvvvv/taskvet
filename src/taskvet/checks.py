@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -48,14 +49,18 @@ def vet(
     runs: int = 3,
     mutants: int = DEFAULT_MUTANTS,
     progress: Callable[[str], None] = lambda step: None,
+    jobs: int | None = None,
 ) -> Report:
     """Run every check on the task.
 
     Tests run ``runs`` times per variant, plus once per mutant (at most ``mutants``; 0 skips the mutation check)
-    and once per mutated file.
+    and at least once per mutated file. Up to ``jobs`` mutants are tested at the same time (by default, what the
+    machine can take).
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
+    if jobs is not None and jobs < 1:
+        raise ValueError("jobs must be at least 1")
     harbor = isinstance(task, HarborTask)
     if harbor:
         progress("building images")
@@ -73,7 +78,7 @@ def vet(
             check_fail_to_pass(reference[0], baseline[0]),
             check_stable(reference, baseline),
             check_time(task, reference),
-            check_mutants(runner, reference[0], mutants, progress),
+            check_mutants(runner, reference[0], mutants, progress, jobs or runner.capacity),
         ]
     return Report(task, runs, checks)
 
@@ -243,8 +248,34 @@ def _by_line(survivors: list[Mutant]) -> list[str]:
     return details
 
 
+def _run_mutants(
+    runner: LocalRunner | HarborRunner,
+    mutants: list[Mutant],
+    reference: RunResult,
+    jobs: int,
+    progress: Callable[[int], None] = lambda done: None,
+) -> list[RunResult]:
+    """The results in the order of ``mutants``, testing up to ``jobs`` at the same time."""
+    with ThreadPoolExecutor(jobs) as pool:
+        futures = [pool.submit(runner.run_mutant, mutant, reference) for mutant in mutants]
+        try:
+            for done, future in enumerate(as_completed(futures), 1):
+                future.result()
+                progress(done)
+        except BaseException:  # one couldn't run, or the user stopped taskvet
+            for future in futures:
+                future.cancel()
+            runner.stop()
+            raise
+    return [future.result() for future in futures]
+
+
 def check_mutants(
-    runner: LocalRunner | HarborRunner, reference: RunResult, limit: int, progress: Callable[[str], None]
+    runner: LocalRunner | HarborRunner,
+    reference: RunResult,
+    limit: int,
+    progress: Callable[[str], None],
+    jobs: int = 1,
 ) -> CheckResult:
     """Plant small bugs in the solution's changed lines; the tests should catch each one."""
     name = "Tests catch small bugs in the solution"
@@ -257,15 +288,25 @@ def check_mutants(
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
 
     details = []
-    for file in dict.fromkeys(m.file for m in mutants):
-        if not runner.run_mutant(control(file), reference).passed:
-            details.append(f"left out {file.path}: the tests fail when it is only reformatted")
-            mutants = [m for m in mutants if m.file != file]
+    progress("checking that the tests pass with no bug planted")
+    files = list(dict.fromkeys(m.file for m in mutants))
+    jobs = min(jobs, len(mutants))
+    # At least one control per job, so that they also show whether the tests pass when several runs share the machine
+    controls = [control(files[i % len(files)]) for i in range(max(jobs, len(files)))]
+    failed = {c.file for c, result in zip(controls, _run_mutants(runner, controls, reference, jobs)) if not result.passed}
+    if failed and jobs > 1:
+        alone = {file for file in failed if not runner.run_mutant(control(file), reference).passed}
+        if alone != failed:
+            details.append("tested one bug at a time: the tests can fail when several runs share the machine")
+            failed, jobs = alone, 1
+    details += [f"left out {f.path}: the tests fail when it is only reformatted" for f in files if f in failed]
+    mutants = [m for m in mutants if m.file not in failed]
 
     caught, survivors, ungraded = 0, [], 0
-    for number, mutant in enumerate(mutants, 1):
-        progress(f"planted bug {number} of {len(mutants)}")
-        result = runner.run_mutant(mutant, reference)
+    results = _run_mutants(
+        runner, mutants, reference, jobs, lambda done: progress(f"planted bugs: {done} of {len(mutants)} tested")
+    )
+    for mutant, result in zip(mutants, results):
         if result.passed:
             survivors.append(mutant)
         elif result.error and result.error.startswith("solve.sh"):

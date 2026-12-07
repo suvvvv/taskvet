@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shlex
 import shutil
@@ -48,6 +49,11 @@ class RunResult:
         return self.reward >= 1 if self.reward is not None else self.exit_code == 0
 
 
+def mutant_limit(seconds: float) -> float:
+    """How long to wait for a step that took ``seconds`` without the planted bug, which may loop forever."""
+    return 20 + 5 * seconds
+
+
 def build_workspace(task: Task, variant: Variant, into: Path) -> Path:
     """Copy the repo, the solution (for the reference) and the hidden tests into a fresh directory."""
     workspace = into / variant.value
@@ -58,13 +64,13 @@ def build_workspace(task: Task, variant: Variant, into: Path) -> Path:
     return workspace
 
 
-def _command(task: Task, junit_path: Path) -> list[str]:
+def _command(task: Task, junit_path: Path, stop_early: bool) -> list[str]:
     args = shlex.split(task.test_command)
     # Run "python ..." with the interpreter taskvet runs under, so tasks behave the same everywhere
     if args and args[0] in ("python", "python3"):
         args[0] = sys.executable
     if any(Path(a).name == "pytest" or a == "pytest" for a in args):
-        args += [f"--junitxml={junit_path}", "-p", "no:cacheprovider"]
+        args += [f"--junitxml={junit_path}", "-p", "no:cacheprovider", *(["-x"] if stop_early else [])]
     return args
 
 
@@ -73,11 +79,14 @@ def run_tests(
     variant: Variant,
     run_index: int,
     overrides: dict[str, str] | None = None,
+    limit: float = math.inf,
+    stop_early: bool = False,
 ) -> RunResult:
     """Run the task's tests once against a fresh copy of the given variant.
 
     ``overrides`` replaces files in the workspace (path relative to it -> new content),
-    which is how mutants are tested.
+    which is how mutants are tested. ``stop_early`` ends a pytest run at the first failure,
+    for when only the overall result matters.
 
     Each run gets a different PYTHONHASHSEED, so tests that depend on set or dict
     ordering of strings show up as flaky instead of passing by luck.
@@ -92,12 +101,12 @@ def run_tests(
         start = time.monotonic()
         try:
             completed = subprocess.run(
-                _command(task, junit_path),
+                _command(task, junit_path, stop_early),
                 cwd=workspace,
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=task.timeout_seconds,
+                timeout=min(task.timeout_seconds, limit),
             )
             exit_code, timed_out = completed.returncode, False
             output = completed.stdout + completed.stderr
@@ -139,6 +148,7 @@ class LocalRunner:
 
     def __init__(self, task: Task):
         self.task = task
+        self.capacity = min(4, max(1, (os.cpu_count() or 1) // 2))  # runs at the same time
 
     def __enter__(self) -> "LocalRunner":
         return self
@@ -150,7 +160,17 @@ class LocalRunner:
         return run_tests(self.task, variant, run_index)
 
     def run_mutant(self, mutant: Mutant, reference: RunResult) -> RunResult:
-        return run_tests(self.task, Variant.REFERENCE, 0, overrides={mutant.path: mutant.source})
+        return run_tests(
+            self.task,
+            Variant.REFERENCE,
+            0,
+            overrides={mutant.path: mutant.source},
+            limit=mutant_limit(reference.duration),
+            stop_early=True,
+        )
+
+    def stop(self) -> None:
+        pass  # the runs in progress end at their time limit
 
     def sources(self) -> list[Source]:
         return solution_sources(self.task)

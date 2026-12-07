@@ -103,6 +103,8 @@ class ExecResult:
 class Container:
     """A running container that is removed when the ``with`` block ends."""
 
+    removed = False
+
     def __init__(
         self,
         image: str,
@@ -137,6 +139,7 @@ class Container:
         return self
 
     def __exit__(self, *exc) -> None:
+        self.removed = True
         subprocess.run(["docker", "rm", "--force", "--volumes", self.id], capture_output=True)
 
     def set_network(self, online: bool) -> None:

@@ -166,9 +166,12 @@ timeout_seconds = 60
 taskvet check path/to/task                  # 3 runs per variant
 taskvet check tasks/* --runs 10             # more runs catch rarer flakes
 taskvet check path/to/task --mutants 50     # try more planted bugs (default 20, 0 to skip)
+taskvet check path/to/task --jobs 1         # test planted bugs one at a time (default: up to 4 at once)
 taskvet check path/to/task --json           # machine-readable report
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 ```
+
+Several planted bugs are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
 
 The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked. That makes it easy to use in CI for a repository of tasks.
 

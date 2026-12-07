@@ -306,6 +306,7 @@ class Project(docker.Container):
             raise
 
     def __exit__(self, *exc) -> None:
+        self.removed = True
         try:
             self._compose("down", "--volumes", "--remove-orphans", "--timeout", "0")
         except docker.DockerError:
