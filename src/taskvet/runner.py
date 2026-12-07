@@ -63,8 +63,16 @@ def _command(task: Task, junit_path: Path) -> list[str]:
     return args
 
 
-def run_tests(task: Task, variant: Variant, run_index: int) -> RunResult:
+def run_tests(
+    task: Task,
+    variant: Variant,
+    run_index: int,
+    overrides: dict[str, str] | None = None,
+) -> RunResult:
     """Run the task's tests once against a fresh copy of the given variant.
+
+    ``overrides`` replaces files in the workspace (path relative to it -> new content),
+    which is how mutants are tested.
 
     Each run gets a different PYTHONHASHSEED, so tests that depend on set or dict
     ordering of strings show up as flaky instead of passing by luck.
@@ -72,6 +80,8 @@ def run_tests(task: Task, variant: Variant, run_index: int) -> RunResult:
     with tempfile.TemporaryDirectory(prefix="taskvet-") as tmp:
         tmp_path = Path(tmp)
         workspace = build_workspace(task, variant, tmp_path)
+        for rel, content in (overrides or {}).items():
+            (workspace / rel).write_text(content)
         junit_path = tmp_path / "junit.xml"
         env = {**os.environ, "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
         start = time.monotonic()

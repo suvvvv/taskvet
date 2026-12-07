@@ -7,7 +7,7 @@ import json
 import sys
 
 from . import __version__
-from .checks import Report, Status, vet
+from .checks import DEFAULT_MUTANTS, Report, Status, vet
 from .task import Task, TaskError
 
 SYMBOLS = {Status.PASS: "✓", Status.WARN: "!", Status.FAIL: "✗", Status.SKIP: "-"}
@@ -46,13 +46,19 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check", help="run every check on one or more task directories")
     check.add_argument("tasks", nargs="+", help="task directories (each with a task.toml)")
     check.add_argument("--runs", type=int, default=3, help="test runs per variant, to catch flaky tests (default 3)")
+    check.add_argument(
+        "--mutants",
+        type=int,
+        default=DEFAULT_MUTANTS,
+        help=f"most planted bugs to try, one test run each (default {DEFAULT_MUTANTS}, 0 to skip)",
+    )
     check.add_argument("--json", action="store_true", help="print a JSON report")
     args = parser.parse_args(argv)
 
     reports = []
     for path in args.tasks:
         try:
-            reports.append(vet(Task.load(path), runs=args.runs))
+            reports.append(vet(Task.load(path), runs=args.runs, mutants=args.mutants))
         except (TaskError, ValueError) as e:
             print(f"taskvet: {e}", file=sys.stderr)
             return 2

@@ -50,3 +50,18 @@ def test_missing_task_toml_is_an_error(tmp_path):
     with pytest.raises(TaskError):
         Task.load(tmp_path)
     assert main(["check", str(tmp_path)]) == 2
+
+
+def test_untested_boundary_is_reported_by_the_mutation_check():
+    report = vet(Task.load(EXAMPLES / "weak-boundary-test"), runs=1)
+    mutation = report.checks[-1]
+    assert mutation.status is Status.WARN
+    assert "4 of 6 planted bugs caught" in mutation.summary
+    assert "not caught: grading.py:3: `>=` -> `>`" in mutation.details
+    assert "not caught: grading.py:3: `50` -> `51`" in mutation.details
+    assert report.ok  # a warning doesn't fail the task
+
+
+def test_mutants_can_be_turned_off():
+    report = vet(Task.load(EXAMPLES / "good"), runs=1, mutants=0)
+    assert report.checks[-1].status is Status.SKIP

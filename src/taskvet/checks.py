@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .mutate import generate_mutants
 from .runner import FAILED, PASSED, RunResult, Variant, run_tests
 from .task import Task
 
@@ -36,8 +37,14 @@ class Report:
         return all(c.status is not Status.FAIL for c in self.checks)
 
 
-def vet(task: Task, runs: int = 3) -> Report:
-    """Run every check on the task. Tests run ``runs`` times per variant."""
+DEFAULT_MUTANTS = 20
+
+
+def vet(task: Task, runs: int = 3, mutants: int = DEFAULT_MUTANTS) -> Report:
+    """Run every check on the task.
+
+    Tests run ``runs`` times per variant, plus once per mutant (at most ``mutants``; 0 skips the mutation check).
+    """
     if runs < 1:
         raise ValueError("runs must be at least 1")
     reference = [run_tests(task, Variant.REFERENCE, i) for i in range(runs)]
@@ -49,6 +56,7 @@ def vet(task: Task, runs: int = 3) -> Report:
         check_fail_to_pass(reference[0], baseline[0]),
         check_stable(reference, baseline),
         check_time(task, reference),
+        check_mutants(task, reference[0], mutants),
     ]
     return Report(task, runs, checks)
 
@@ -171,4 +179,30 @@ def check_time(task: Task, reference: list[RunResult]) -> CheckResult:
         return CheckResult(name, Status.FAIL, f"a run hit the {limit:g}s limit")
     if slowest > limit / 2:
         return CheckResult(name, Status.WARN, summary, ["little headroom: a slower grading machine may time out"])
+    return CheckResult(name, Status.PASS, summary)
+
+
+def check_mutants(task: Task, reference: RunResult, limit: int) -> CheckResult:
+    """Plant small bugs in the solution's changed lines; the tests should catch each one."""
+    name = "Tests catch small bugs in the solution"
+    if limit <= 0:
+        return CheckResult(name, Status.SKIP, "disabled with --mutants 0")
+    if not reference.passed:
+        return CheckResult(name, Status.SKIP, "needs a passing reference solution")
+    mutants = generate_mutants(task, limit)
+    if not mutants:
+        return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
+    survivors = []
+    for mutant in mutants:
+        result = run_tests(task, Variant.REFERENCE, 0, overrides={mutant.path: mutant.source})
+        if result.passed:
+            survivors.append(mutant)
+    killed = len(mutants) - len(survivors)
+    summary = f"{killed} of {len(mutants)} planted bugs caught"
+    details = [f"not caught: {m}" for m in survivors]
+    if killed == 0:
+        return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
+    if survivors:
+        details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
+        return CheckResult(name, Status.WARN, summary, details)
     return CheckResult(name, Status.PASS, summary)

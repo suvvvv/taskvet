@@ -22,6 +22,7 @@ taskvet: slugify-flaky (5 runs per variant)
            flaky on reference: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
            flaky on baseline: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  - SKIP  Tests catch small bugs in the solution: needs a passing reference solution
 
 2 failed, 0 warning(s)
 ```
@@ -36,6 +37,33 @@ taskvet: slugify-flaky (5 runs per variant)
 | **Tests check the change (fail → pass)** | Lists which tests actually check the task (fail before, pass after) and which only guard against regressions (pass both ways). Fails if no test checks the change. |
 | **Results are stable across runs** | Flaky tests. Each run uses a different `PYTHONHASHSEED`, so tests that depend on set or dict ordering are caught instead of passing by luck. |
 | **Tests run well within the time limit** | Tests close to the limit time out on a slower grading machine. |
+| **Tests catch small bugs in the solution** | Weak tests. taskvet plants small bugs in the lines the solution changes (`>=` to `>`, `+` to `-`, a constant changed, `return None`) and runs the tests on each. A bug the tests don't notice is a wrong solution an agent could submit and still pass. |
+
+### Weak tests, found by planting bugs
+
+Tests can pass on the reference and fail without it, and still let wrong answers through. Here the task says a score of 50 or more passes, but no test uses 50:
+
+```
+$ taskvet check examples/weak-boundary-test
+taskvet: grade-weak-boundary-test (3 runs per variant)
+
+  ✓ PASS  Hidden tests are not in the starting repo: no hidden test is visible to the agent
+  ✓ PASS  Reference solution passes: 2 tests pass with the reference solution
+  ✓ PASS  Tests fail without the solution: the unchanged repo fails the tests
+  ✓ PASS  Tests check the change (fail -> pass): 2 test(s) go from failing to passing
+           fail -> pass: tests.test_grading::test_high_score_passes
+           fail -> pass: tests.test_grading::test_low_score_fails
+  ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
+  ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
+           not caught: grading.py:3: `>=` -> `>`
+           not caught: grading.py:3: `50` -> `51`
+           each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+
+0 failed, 1 warning(s)
+```
+
+An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both survivors.
 
 Every run builds a fresh copy of the task in a temporary directory, so runs can't affect each other.
 
@@ -77,6 +105,7 @@ timeout_seconds = 60
 ```bash
 taskvet check path/to/task                  # 3 runs per variant
 taskvet check tasks/* --runs 10             # more runs catch rarer flakes
+taskvet check path/to/task --mutants 50     # try more planted bugs (default 20, 0 to skip)
 taskvet check path/to/task --json           # machine-readable report
 ```
 
@@ -87,7 +116,6 @@ The [`examples/`](examples) folder has one good task and one task for each kind 
 ## Roadmap
 
 - Run tasks in a container with networking off, to catch tests that need the internet
-- Mutation check: small changes to the reference solution should make tests fail, otherwise the tests are too weak
 - Leak checks for the task prompt, not only the repo
 - Go, JavaScript and Java test runners
 - A GitHub Action
