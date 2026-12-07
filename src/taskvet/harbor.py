@@ -358,23 +358,22 @@ class HarborRunner:
                 except UnicodeDecodeError:
                     pass
 
-        changed = [
-            p for p in agent.changed_files()
-            if p.endswith(".py") and not any(PurePosixPath(p).is_relative_to(own) for own in _OWN_FOLDERS)
-        ]
         sources = []
-        if changed:
-            with self._start(self.task.agent, False) as untouched:
-                for path in sorted(changed):
-                    after = _decode(agent.read(path))
-                    if not after or not after.strip():
-                        continue
-                    origin = next((rel for rel, text in texts.items() if text.count(after.strip()) == 1), None)
-                    if origin is None and (_INSTALLED.search(path) or not self._graded(path)):
-                        continue
-                    before = _decode(untouched.read(path))
-                    if before != after:
-                        sources.append(Source(path, before, after, origin))
+        with self._start(self.task.agent, False) as untouched:
+            changed = agent.changed_files()
+            changed |= {path for path, _ in agent.checksums("*.py") - untouched.checksums("*.py")}
+            for path in sorted(p for p in changed if p.endswith(".py")):
+                if any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS):
+                    continue
+                after = _decode(agent.read(path))
+                if not after or not after.strip():
+                    continue
+                origin = next((rel for rel, text in texts.items() if text.count(after.strip()) == 1), None)
+                if origin is None and (_INSTALLED.search(path) or not self._graded(path)):
+                    continue
+                before = _decode(untouched.read(path))
+                if before != after:
+                    sources.append(Source(path, before, after, origin))
         if not sources:
             sources = [Source(f"solution/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
         return sources

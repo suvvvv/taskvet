@@ -177,10 +177,20 @@ class Container:
         p = PurePosixPath(path)
         self.must_exec("sh", "-c", 'rm -f "$1"/__pycache__/"$2".*.pyc', "sh", str(p.parent), p.stem)
 
-    def changed_files(self) -> list[str]:
-        """Paths added or changed since the image, folders included."""
+    def changed_files(self) -> set[str]:
+        """Paths added or changed since the image, folders included.
+
+        Docker misses an edit that keeps a file's size and modification time; see ``checksums``.
+        """
         lines = _docker("diff", self.id).decode(errors="replace").splitlines()
-        return [line[2:] for line in lines if line[:2] in ("A ", "C ")]
+        return {line[2:] for line in lines if line[:2] in ("A ", "C ")}
+
+    def checksums(self, pattern: str) -> set[tuple[str, str]]:
+        """(path, checksum) of the files in the working directory whose name matches."""
+        find = 'd=$(pwd -P); [ "$d" = / ] || find "$d" -xdev -type f -name "$1" -exec cksum {} +'
+        lines = self.exec("sh", "-c", find, "sh", pattern, user="root").output.splitlines()
+        parts = [line.split(" ", 2) for line in lines]
+        return {(p[2], f"{p[0]} {p[1]}") for p in parts if len(p) == 3 and p[0].isdigit() and p[1].isdigit()}
 
 
 def sanitize(tar: bytes, exclude: list[str]) -> bytes:

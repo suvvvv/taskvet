@@ -145,7 +145,8 @@ def test_example_with_a_separate_verifier():
 def test_code_changed_by_a_command_is_mutated_after_solving(tmp_path):
     make_task(
         tmp_path,
-        "sed -i 's/a - b/a + b/' /app/calc.py",
+        # Same size and modification time as before, which `docker diff` doesn't notice
+        "touch -r calc.py /tmp/time && sed -i 's/a - b/a + b/' calc.py && touch -r /tmp/time calc.py",
         'python -c "from calc import add; assert add(2, 3) == 5"',
         app={"calc.py": "LIMIT = 10\n\ndef add(a, b):\n    return a - b\n"},
     )
