@@ -13,7 +13,7 @@ taskvet runs on your machine or in CI. It doesn't use an AI model, so it needs n
 You need Python 3.11 or later. Harbor and Terminal-Bench tasks also need Docker.
 
 ```bash
-pip install git+https://github.com/suvvvv/taskvet
+pip install taskvet
 taskvet check path/to/task
 ```
 
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.7.0
+      - uses: suvvvv/taskvet@v0.7.1
         with:
           tasks: tasks/*
 ```

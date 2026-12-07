@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskvet"
-version = "0.7.0"
-description = "Vet coding-agent eval tasks before a model ever sees them: broken references, tests that pass without the fix, flaky tests, leaked tests."
+version = "0.7.1"
+description = "Find coding-agent tasks where a wrong solution still gets full marks: weak, flaky and leaked tests, and broken references."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
