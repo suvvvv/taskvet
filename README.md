@@ -1,10 +1,37 @@
 # taskvet
 
-**Vet coding-agent eval tasks before a model ever sees them.**
+**Find coding-agent tasks where a wrong solution still gets full marks.**
+
+I ran taskvet on the 34 Python tasks in Aider's polyglot benchmark. **In at least 7 of them, a wrong solution passes every test.** In the poker task, for example, a solution that says three kings beat a straight is scored as correct. [Read the study](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md).
+
+On Terminal-Bench, two planted bugs that the tests missed led me to a bug in a task's reference solution, which can lose events that arrive late ([report](https://github.com/harbor-framework/terminal-bench/issues/2954), open).
+
+taskvet runs on your machine or in CI. It doesn't use an AI model, so it needs no API key.
+
+## Try it
+
+You need Python 3.11 or later. Harbor and Terminal-Bench tasks also need Docker.
+
+```bash
+pip install git+https://github.com/suvvvv/taskvet
+taskvet check path/to/task
+```
+
+Here is part of the report for a task that says a score of 50 or more passes, but has no test that uses 50:
+
+```
+  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
+           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`
+               if score >= 50:
+```
+
+An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both bugs.
+
+## Why
 
 A coding task for evaluating or training an AI agent is usually three things: a repo to start from, a reference solution, and hidden tests that decide whether the agent succeeded. When any of these is subtly broken, the task quietly gives wrong scores. An agent that does nothing can get full marks, a correct agent can fail by bad luck, or the agent can simply read the answer.
 
-These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, and with a simple format of its own.
+These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, and with [a simple format of its own](#taskvets-own-task-format).
 
 ```
 $ taskvet check examples/flaky --runs 5
@@ -41,7 +68,7 @@ taskvet: slugify-flaky (5 runs per variant)
 
 ### Weak tests, found by planting bugs
 
-Tests can pass on the reference and fail without it, and still let wrong answers through. Here the task says a score of 50 or more passes, but no test uses 50:
+Tests can pass on the reference and fail without it, and still let wrong answers through. This is the full report for the task at the top of this page:
 
 ```
 $ taskvet check examples/weak-boundary-test
@@ -63,25 +90,35 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 0 failed, 1 warning(s)
 ```
 
-An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both survivors.
-
 Before planting bugs in a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
 
 To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, and the text of an error or log line that `instruction.md` doesn't mention. Some survivors are still harmless, so compare each one with the instructions.
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
-## Study: 34 tasks from a real benchmark
+## Check every new task in CI
 
-I ran taskvet on the 34 Python tasks in Aider's polyglot benchmark. All of them pass the basic checks, but 78 of 1,165 planted bugs passed every test, and in at least 7 tasks a solution that gives wrong answers gets full marks. [Read the study](studies/polyglot-python.md).
+This GitHub Action checks your tasks on every pull request and puts the report on the job's summary page. The job fails when a check fails. Weak tests are a warning, so they don't fail it.
 
-## Install
-
-Python 3.11 or later.
-
-```bash
-pip install git+https://github.com/suvvvv/taskvet
+```yaml
+name: taskvet
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: suvvvv/taskvet@v0.7.0
+        with:
+          tasks: tasks/*
 ```
+
+`runs` and `mutants` can be set too. Pull requests can contain anyone's code, so keep `on: pull_request` (not `pull_request_target`) and don't give this job secrets.
 
 ## Harbor and Terminal-Bench tasks
 
@@ -116,7 +153,7 @@ taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if t
 
 ### Tasks with several containers
 
-A task can have more services, such as a database or an API, in `environment/docker-compose.yaml`. taskvet starts all of them fresh for every run, so data left by one run can't affect the next. Artifacts and `[[verifier.collect]]` commands work for every service. [`examples/harbor-postgres`](examples/harbor-postgres) is a task with a Postgres database. This needs Docker Compose, which Docker Desktop includes.
+A task can have more services, such as a database or an API, in `environment/docker-compose.yaml`. taskvet starts all of them fresh for every run, so data left by one run can't affect the next. Artifacts and `[[verifier.collect]]` commands work for every service. [`examples/harbor-postgres`](https://github.com/suvvvv/taskvet/tree/main/examples/harbor-postgres) is a task with a Postgres database. This needs Docker Compose, which Docker Desktop includes.
 
 If `solve.sh` edits code and also restarts a service that runs it, some bugs are planted after that restart, and the service won't have them. Check those survivors by hand.
 
@@ -173,9 +210,9 @@ taskvet check path/to/task --env API_KEY    # let a Harbor task read this variab
 
 Several planted bugs are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
 
-The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked. That makes it easy to use in CI for a repository of tasks.
+The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked.
 
-The [`examples/`](examples) folder has one good task and one task for each kind of bug.
+The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder has one good task and one task for each kind of bug.
 
 ## Roadmap
 
@@ -183,7 +220,6 @@ The [`examples/`](examples) folder has one good task and one task for each kind 
 - Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
 - Planting bugs in Go, JavaScript and Java
-- A GitHub Action
 
 Ideas and bug reports are welcome. Please open an issue.
 
