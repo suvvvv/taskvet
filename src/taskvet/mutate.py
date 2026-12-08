@@ -216,15 +216,20 @@ def solution_sources(task: Task) -> list[Source]:
     return sources
 
 
+def spread(items: list, limit: int) -> list:
+    """At most ``limit`` of the items, evenly spaced."""
+    if len(items) <= limit:
+        return items
+    step = len(items) / max(limit, 1)
+    return [items[int(i * step)] for i in range(limit)]
+
+
 def mutants_of(sources: list[Source], limit: int, instructions: str | None = None) -> list[Mutant]:
     """Mutants of every file, spread evenly if there are more than ``limit``."""
     if limit <= 0:
         return []
     sites = [(file, instructions, i, *site) for file in sources for i, site in enumerate(_sites(file, instructions))]
-    if len(sites) > limit:
-        step = len(sites) / limit
-        sites = [sites[int(i * step)] for i in range(limit)]
-    return [_plant(*site) for site in sites]
+    return [_plant(*site) for site in spread(sites, limit)]
 
 
 def read_instructions(root: Path) -> str | None:

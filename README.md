@@ -49,6 +49,7 @@ taskvet: slugify-flaky (5 runs per variant)
            flaky on reference: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
            flaky on baseline: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  - SKIP  Tests need every part of the solution: needs a passing reference solution
   - SKIP  Tests catch small bugs in the solution: needs a passing reference solution
 
 2 failed, 0 warning(s)
@@ -64,7 +65,24 @@ taskvet: slugify-flaky (5 runs per variant)
 | **Tests check the change (fail → pass)** | Lists which tests actually check the task (fail before, pass after) and which only guard against regressions (pass both ways). Fails if no test checks the change. |
 | **Results are stable across runs** | Flaky tests. Each run uses a different `PYTHONHASHSEED`, so tests that depend on set or dict ordering are caught instead of passing by luck. |
 | **Tests run well within the time limit** | Tests close to the limit time out on a slower grading machine. |
+| **Tests need every part of the solution** | Tests that accept an unfinished fix. taskvet leaves out one part of the solution at a time and runs the tests. If they still pass, so would an agent that skipped that part. |
 | **Tests catch small bugs in the solution** | Weak tests. taskvet plants small bugs in the lines the solution changes (`>=` to `>`, `+` to `-`, a constant changed, `return None`) and runs the tests on each. A bug the tests don't notice is a wrong solution an agent could submit and still pass. |
+
+### Unfinished fixes, found by leaving out a part
+
+A wrong answer is often half of the right one. In [`examples/unfinished-fix`](https://github.com/suvvvv/taskvet/tree/main/examples/unfinished-fix), names must lose their extra spaces both when a user is added and when a user is renamed, but the tests only check adding:
+
+```
+$ taskvet check examples/unfinished-fix
+...
+  ! WARN  Tests need every part of the solution: the tests fail without 1 of 2 part(s)
+           can be left out: users.py:11
+               - self.names[user_id] = name
+               + self.names[user_id] = name.strip()
+           an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up
+```
+
+A part is a block of lines that the solution changes in an existing Python file. Blocks that aren't valid Python on their own are left out together. Changes to comments, docstrings, type hints, assertions and imports don't count.
 
 ### Weak tests, found by planting bugs
 
@@ -82,6 +100,7 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
            fail -> pass: tests.test_grading::test_low_score_fails
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
            not caught: grading.py:3: `>=` -> `>`, `50` -> `51`
                if score >= 50:
@@ -90,7 +109,7 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 0 failed, 1 warning(s)
 ```
 
-Before planting bugs in a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
+Before changing a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
 
 To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, and the text of an error or log line that `instruction.md` doesn't mention. Some survivors are still harmless, so compare each one with the instructions.
 
@@ -113,7 +132,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.7.1
+      - uses: suvvvv/taskvet@v0.8.0
         with:
           tasks: tasks/*
 ```
@@ -137,6 +156,7 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
            1 test(s) pass both before and after (regression guards)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
+  ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught
            not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`
                if total >= 100:
@@ -202,13 +222,13 @@ timeout_seconds = 60
 ```bash
 taskvet check path/to/task                  # 3 runs per variant
 taskvet check tasks/* --runs 10             # more runs catch rarer flakes
-taskvet check path/to/task --mutants 50     # try more planted bugs (default 20, 0 to skip)
-taskvet check path/to/task --jobs 1         # test planted bugs one at a time (default: up to 4 at once)
+taskvet check path/to/task --mutants 50     # try more planted bugs and left-out parts (default 20 of each, 0 to skip)
+taskvet check path/to/task --jobs 1         # test them one at a time (default: up to 4 at once)
 taskvet check path/to/task --json           # machine-readable report
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 ```
 
-Several planted bugs are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
+Several planted bugs and left-out parts are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
 
 The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked.
 

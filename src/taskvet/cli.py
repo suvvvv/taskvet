@@ -72,10 +72,10 @@ def main(argv: list[str] | None = None) -> int:
         "--mutants",
         type=int,
         default=DEFAULT_MUTANTS,
-        help=f"most planted bugs to try, one test run each (default {DEFAULT_MUTANTS}, 0 to skip)",
+        help=f"most planted bugs to try, and most parts to leave out, one test run each (default {DEFAULT_MUTANTS}, 0 to skip)",
     )
     check.add_argument(
-        "--jobs", type=int, help="planted bugs to test at the same time (default: up to 4, depending on the CPUs)"
+        "--jobs", type=int, help="wrong solutions to test at the same time (default: up to 4, depending on the CPUs)"
     )
     check.add_argument(
         "--env",

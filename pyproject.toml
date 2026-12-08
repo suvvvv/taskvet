@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskvet"
-version = "0.7.1"
+version = "0.8.0"
 description = "Find coding-agent tasks where a wrong solution still gets full marks: weak, flaky and leaked tests, and broken references."
 readme = "README.md"
 requires-python = ">=3.11"

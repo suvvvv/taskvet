@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .harbor import HarborRunner, HarborTask
 from .mutate import Mutant, control, mutants_of, read_instructions
+from .parts import describe, parts_of
 from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
 from .task import Task
 
@@ -53,9 +54,9 @@ def vet(
 ) -> Report:
     """Run every check on the task.
 
-    Tests run ``runs`` times per variant, plus once per mutant (at most ``mutants``; 0 skips the mutation check)
-    and at least once per mutated file. Up to ``jobs`` mutants are tested at the same time (by default, what the
-    machine can take).
+    Tests run ``runs`` times per variant, plus once per mutant and once per left-out part of the solution (at most
+    ``mutants`` of each; 0 skips both checks) and at least once per file these are in. Up to ``jobs`` of them are
+    tested at the same time (by default, what the machine can take).
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
@@ -78,7 +79,7 @@ def vet(
             check_fail_to_pass(reference[0], baseline[0]),
             check_stable(reference, baseline),
             check_time(task, reference),
-            check_mutants(runner, reference[0], mutants, progress, jobs or runner.capacity),
+            *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity),
         ]
     return Report(task, runs, checks)
 
@@ -243,8 +244,7 @@ def _by_line(survivors: list[Mutant]) -> list[str]:
         bugs = Counter(m.description for m in group)
         listed = ", ".join(bug if times == 1 else f"{bug} ({times} places)" for bug, times in bugs.items())
         code = group[0].file.after.splitlines()[number - 1].strip()
-        code = "".join(c if c.isprintable() else " " for c in code)  # it's printed, and may not be ours
-        details += [f"not caught: {path}:{number}: {listed}", f"    {code if len(code) <= 100 else code[:97] + '...'}"]
+        details += [f"not caught: {path}:{number}: {listed}", f"    {_shorten(_printable(code))}"]
     return details
 
 
@@ -270,63 +270,115 @@ def _run_mutants(
     return [future.result() for future in futures]
 
 
-def check_mutants(
+def _printable(line: str) -> str:
+    return "".join(c if c.isprintable() else " " for c in line)  # it's printed, and may not be ours
+
+
+def _shorten(line: str) -> str:
+    return line if len(line) <= 100 else line[:97] + "..."
+
+
+@dataclass
+class _Outcome:
+    """What the tests made of some wrong solutions."""
+
+    caught: int = 0
+    survivors: list[Mutant] = field(default_factory=list)
+    ungraded: int = 0  # it broke solve.sh itself, so the tests never saw it
+
+    @property
+    def total(self) -> int:
+        return self.caught + len(self.survivors)
+
+
+def _outcome(results: list[tuple[Mutant, RunResult]]) -> _Outcome:
+    outcome = _Outcome()
+    for mutant, result in results:
+        if result.passed:
+            outcome.survivors.append(mutant)
+        elif result.error and result.error.startswith("solve.sh"):
+            outcome.ungraded += 1
+        else:
+            outcome.caught += 1
+    return outcome
+
+
+def check_wrong_solutions(
     runner: LocalRunner | HarborRunner,
     reference: RunResult,
     limit: int,
     progress: Callable[[str], None],
     jobs: int = 1,
-) -> CheckResult:
-    """Plant small bugs in the solution's changed lines; the tests should catch each one."""
-    name = "Tests catch small bugs in the solution"
+) -> list[CheckResult]:
+    """Make the solution wrong, by leaving out a part or planting a small bug. The tests should notice each time."""
+    names = needed, caught = "Tests need every part of the solution", "Tests catch small bugs in the solution"
     if limit <= 0:
-        return CheckResult(name, Status.SKIP, "disabled with --mutants 0")
+        return [CheckResult(name, Status.SKIP, "disabled with --mutants 0") for name in names]
     if not reference.passed:
-        return CheckResult(name, Status.SKIP, "needs a passing reference solution")
-    mutants = mutants_of(runner.sources(), limit, read_instructions(runner.task.root))
-    if not mutants:
-        return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
+        return [CheckResult(name, Status.SKIP, "needs a passing reference solution") for name in names]
+    sources, instructions = runner.sources(), read_instructions(runner.task.root)
+    parts, bugs = parts_of(sources, limit, instructions), mutants_of(sources, limit, instructions)
+    wrong = [*parts, *bugs]
+    if not wrong:
+        return [_check_parts(needed, parts, _Outcome(), []), _check_bugs(caught, bugs, _Outcome(), [])]
 
-    details = []
-    progress("checking that the tests pass with no bug planted")
-    files = list(dict.fromkeys(m.file for m in mutants))
-    jobs = min(jobs, len(mutants))
+    progress("checking that the tests pass with nothing changed")
+    files = list(dict.fromkeys(m.file for m in wrong))
+    jobs = min(jobs, len(wrong))
     # At least one control per job, so that they also show whether the tests pass when several runs share the machine
     controls = [control(files[i % len(files)]) for i in range(max(jobs, len(files)))]
     failed = {c.file for c, result in zip(controls, _run_mutants(runner, controls, reference, jobs)) if not result.passed}
+    notes = []
     if failed and jobs > 1:
         alone = {file for file in failed if not runner.run_mutant(control(file), reference).passed}
         if alone != failed:
-            details.append("tested one bug at a time: the tests can fail when several runs share the machine")
+            notes.append("tested one at a time: the tests can fail when several runs share the machine")
             failed, jobs = alone, 1
-    details += [f"left out {f.path}: the tests fail when it is only reformatted" for f in files if f in failed]
-    mutants = [m for m in mutants if m.file not in failed]
+    notes += [f"not tried in {f.path}: the tests fail when it is only reformatted" for f in files if f in failed]
 
-    caught, survivors, ungraded = 0, [], 0
+    tried = [m for m in wrong if m.file not in failed]
     results = _run_mutants(
-        runner, mutants, reference, jobs, lambda done: progress(f"planted bugs: {done} of {len(mutants)} tested")
+        runner, tried, reference, jobs, lambda done: progress(f"wrong solutions: {done} of {len(tried)} tested")
     )
-    for mutant, result in zip(mutants, results):
-        if result.passed:
-            survivors.append(mutant)
-        elif result.error and result.error.startswith("solve.sh"):
-            ungraded += 1  # the bug broke solve.sh itself, so the tests never saw it
-        else:
-            caught += 1
-    if ungraded:
-        details.append(f"{ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
-    total = caught + len(survivors)
-    if total == 0:
+    split = sum(p.file not in failed for p in parts)
+    pairs = list(zip(tried, results))
+    return [
+        _check_parts(needed, parts, _outcome(pairs[:split]), notes),
+        _check_bugs(caught, bugs, _outcome(pairs[split:]), notes),
+    ]
+
+
+def _check_parts(name: str, parts: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
+    if not parts:
+        return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python file")
+    details = [_shorten(_printable(line)) for part in outcome.survivors for line in describe(part)]
+    if outcome.survivors:
+        details.append("an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up")
+    details += notes
+    if outcome.ungraded:
+        details.append(f"{outcome.ungraded} more part(s) made solve.sh fail when left out, so they are not counted")
+    if outcome.total == 0:
+        return CheckResult(name, Status.SKIP, "no part could be left out", details)
+    summary = f"the tests fail without {outcome.caught} of {outcome.total} part(s)"
+    return CheckResult(name, Status.WARN if outcome.survivors else Status.PASS, summary, details)
+
+
+def _check_bugs(name: str, bugs: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
+    if not bugs:
+        return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
+    details = _by_line(outcome.survivors) + notes
+    if outcome.ungraded:
+        details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
+    if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no planted bug could be tested", details)
-    summary = f"{caught} of {total} planted bugs caught"
-    details = _by_line(survivors) + details
-    if caught == 0:
-        if any(m.file.path.startswith("/") and m.file.origin is None for m in survivors):
+    summary = f"{outcome.caught} of {outcome.total} planted bugs caught"
+    if outcome.caught == 0:
+        if any(m.file.path.startswith("/") and m.file.origin is None for m in outcome.survivors):
             # Planted after solve.sh ran, so output it had already made from the code is still correct
             details.append("the tests may only check output that solve.sh had already made")
             return CheckResult(name, Status.WARN, summary, details)
         return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
-    if survivors:
+    if outcome.survivors:
         details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
         return CheckResult(name, Status.WARN, summary, details)
     return CheckResult(name, Status.PASS, summary, details)

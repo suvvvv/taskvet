@@ -87,7 +87,7 @@ def test_grades():
 """
     task = make_task(tmp_path / "task", exclusive)
     one, many = mutation(task, jobs=1), mutation(task, jobs=4)
-    assert any("tested one bug at a time" in d for d in many.details)
+    assert any("tested one at a time" in d for d in many.details)
     assert many.summary == one.summary
     assert one.status is many.status is Status.WARN
 
