@@ -94,6 +94,7 @@ class ExecResult:
     exit_code: int | None  # None if it timed out
     output: str
     duration: float
+    errors: str = ""  # only if they were asked for separately
 
     @property
     def timed_out(self) -> bool:
@@ -155,7 +156,9 @@ class Container:
         env: dict[str, str] | None = None,
         timeout: float | None = None,
         stdin: bytes | None = None,
+        split: bool = False,
     ) -> ExecResult:
+        """Run a command. Its error output is mixed in with the rest, unless ``split`` asks for it separately."""
         args = ["docker", "exec"]
         if stdin is not None:
             args.append("--interactive")
@@ -169,12 +172,13 @@ class Container:
                 [*args, self.id, *command],
                 input=stdin,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE if split else subprocess.STDOUT,
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as e:
             return ExecResult(None, (e.stdout or b"").decode(errors="replace"), time.monotonic() - start)
-        return ExecResult(done.returncode, done.stdout.decode(errors="replace"), time.monotonic() - start)
+        output, errors = done.stdout.decode(errors="replace"), (done.stderr or b"").decode(errors="replace")
+        return ExecResult(done.returncode, output, time.monotonic() - start, errors)
 
     def must_exec(self, *command: str, stdin: bytes | None = None) -> None:
         """Run a setup command as root; failing is an error in taskvet's setup, not in the task's tests."""

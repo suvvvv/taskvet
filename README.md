@@ -115,6 +115,33 @@ To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't 
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
+## Find answers that passed but are wrong
+
+If you already have agents' answers to a task, `taskvet compare` shows which of the ones that pass the tests don't behave like the reference solution. You write a few small scripts that use the solution and print what it does, and taskvet runs them with the reference and with every answer:
+
+```
+$ cd examples/unfinished-fix
+$ taskvet compare . --answers answers --try inputs
+taskvet: users-unfinished-fix (2 answers, 2 inputs)
+
+  2 of 2 answers passed the tests
+  ✓ SAME  add.py
+  ! DIFF  rename.py: 1 of 2 answers differs
+           reference: prints "{1: 'Grace'}"
+           only-add.patch: prints "{1: ' Grace '}"
+
+1 of 2 passing answers differs from the reference solution
+A difference isn't always a mistake: compare each one with the instructions.
+```
+
+- **Answers:** one entry per answer in the folder. It can be a folder of files to copy over the starting code, a `.patch` or `.diff` file (a Harbor task's image then needs `git` or `patch`), or a Harbor trial that saved the agent's files as artifacts.
+- **Inputs:** `.py`, `.sh` and `.js` files, or any file that starts with `#!`. They can use any language, so this isn't only for Python tasks. Each one starts in the working directory, and they run in order of their names, in the same copy of the code. What they print and their exit code are compared, but not their error output. To compare a file the solution writes, print it.
+- **Where to look:** the bugs and left-out parts that `taskvet check` says the tests missed are good places to start.
+
+An input is skipped if the reference doesn't do the same thing twice, and an answer is only reported if it differs both times. taskvet also tells you when the starting code agrees with the reference, so the answer broke something that worked, and when most answers agree with each other, because then the reference may be the one that's wrong.
+
+Comparing passing answers with the reference is an idea from research: see [PatchDiff](https://arxiv.org/abs/2503.15223) and [UTBoost](https://arxiv.org/abs/2506.09289), which use a language model to write the tests.
+
 ## Check every new task in CI
 
 This GitHub Action checks your tasks on every pull request and puts the report on the job's summary page. The job fails when a check fails. Weak tests are a warning, so they don't fail it.
@@ -132,7 +159,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.8.0
+      - uses: suvvvv/taskvet@v0.9.0
         with:
           tasks: tasks/*
 ```
@@ -226,11 +253,14 @@ taskvet check path/to/task --mutants 50     # try more planted bugs and left-out
 taskvet check path/to/task --jobs 1         # test them one at a time (default: up to 4 at once)
 taskvet check path/to/task --json           # machine-readable report
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
+
+taskvet compare path/to/task --answers DIR --try DIR            # which passing answers are different?
+taskvet compare path/to/task --answers DIR --try DIR --passed   # don't run the tests on them again
 ```
 
 Several planted bugs and left-out parts are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
 
-The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked.
+The exit code is `0` when no check fails, `1` when one does, and `2` if a task is invalid or can't be run. The other tasks are still checked. For `compare` it is `0` when every passing answer behaves like the reference, `1` when one doesn't, and `2` when there is nothing to compare.
 
 The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder has one good task and one task for each kind of bug.
 
@@ -239,7 +269,8 @@ The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder h
 - Harbor: multi-step tasks
 - Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
-- Planting bugs in Go, JavaScript and Java
+- Suggest inputs for `compare`, from the bugs the tests missed
+- Planting bugs and leaving out parts in JavaScript, TypeScript and Go
 
 Ideas and bug reports are welcome. Please open an issue.
 

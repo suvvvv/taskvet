@@ -1,0 +1,11 @@
+--- a/users.py
++++ b/users.py
+@@ -3,7 +3,7 @@
+         self.names = {}
+ 
+     def add(self, user_id, name):
+-        self.names[user_id] = name
++        self.names[user_id] = name.strip()
+ 
+     def rename(self, user_id, name):
+         if user_id not in self.names:

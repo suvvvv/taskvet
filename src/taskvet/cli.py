@@ -1,4 +1,4 @@
-"""Command line interface: ``taskvet check <task-dir>``."""
+"""Command line interface: ``taskvet check <task-dir>`` and ``taskvet compare <task-dir>``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import threading
 from pathlib import Path
 
 from . import __version__
+from .answers import load_answers
 from .checks import DEFAULT_MUTANTS, Report, Status, vet
+from .compare import compare, comparison_to_dict, format_comparison, load_inputs
 from .harbor import HarborTask
 from .task import Task, TaskError
 
@@ -77,19 +79,53 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument(
         "--jobs", type=int, help="wrong solutions to test at the same time (default: up to 4, depending on the CPUs)"
     )
-    check.add_argument(
-        "--env",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="let Harbor tasks read this environment variable (repeatable; by default they can read none)",
+    against = sub.add_parser("compare", help="find answers that pass the tests but don't behave like the reference")
+    against.add_argument("task", help="task directory, in taskvet's or Harbor's format")
+    against.add_argument(
+        "--answers", required=True, metavar="DIR", help="a folder, a .patch file or a Harbor trial for each answer"
     )
-    check.add_argument("--json", action="store_true", help="print a JSON report")
+    against.add_argument(
+        "--try", required=True, metavar="DIR", dest="inputs", help="scripts that use the solution and print what it does"
+    )
+    against.add_argument(
+        "--passed", action="store_true", help="the answers are known to pass, so don't run the tests on them again"
+    )
+    against.add_argument("--jobs", type=int, help="answers to try at the same time (default: up to 4, depending on the CPUs)")
+    for command in (check, against):
+        command.add_argument(
+            "--env",
+            action="append",
+            default=[],
+            metavar="NAME",
+            help="let Harbor tasks read this environment variable (repeatable; by default they can read none)",
+        )
+        command.add_argument("--json", action="store_true", help="print a JSON report")
     args = parser.parse_args(argv)
 
     if threading.current_thread() is threading.main_thread():
         # Exit normally when stopped, so containers and images are still removed
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    return _compare(args) if args.command == "compare" else _check(args)
+
+
+def _compare(args: argparse.Namespace) -> int:
+    try:
+        answers, inputs = load_answers(args.answers), load_inputs(args.inputs)
+        task = load_task(args.task, tuple(args.env))
+        result = compare(task, answers, inputs, not args.passed, lambda step: _show(f"{task.name}: {step}"), args.jobs)
+    except (TaskError, ValueError) as e:
+        _show("")
+        print(f"taskvet: {e}", file=sys.stderr)
+        return 2
+    finally:
+        _show("")
+    print(json.dumps(comparison_to_dict(result), indent=2) if args.json else format_comparison(result))
+    if not result.passed:
+        return 2
+    return 1 if result.different else 0
+
+
+def _check(args: argparse.Namespace) -> int:
     reports, invalid = [], False
     for path in args.tasks:
         try:

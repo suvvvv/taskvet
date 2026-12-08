@@ -24,12 +24,15 @@ import re
 import time
 import tomllib
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from . import compose, docker
+from .answers import Answer
 from .mutate import Mutant, Source
-from .runner import FAILED, PASSED, SKIPPED, RunResult, Variant, mutant_limit
+from .runner import FAILED, INPUT_SECONDS, PASSED, SKIPPED, USE, Input, RunResult, Shown, Variant, mutant_limit
 from .task import TaskError
 
 _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
@@ -37,6 +40,7 @@ _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
 # lib/python3.x and system folders. They aren't the solution's own code.
 _INSTALLED = re.compile(r"/(site-packages|dist-packages|node_modules|lib/python3[^/]*|\.[^/]+)/|^/(usr|lib|proc|sys|tmp)/")
 _OWN_FOLDERS = ("/solution", "/tests", "/logs")
+_INPUTS = "/taskvet-inputs"
 
 
 @dataclass(frozen=True)
@@ -354,6 +358,37 @@ class HarborRunner:
             verify_limit=mutant_limit(reference.duration),
         )
 
+    def run_answer(self, answer: Answer) -> RunResult:
+        return self._trial(Variant.BASELINE, 0, answer=answer)
+
+    @contextmanager
+    def workplace(
+        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int
+    ) -> Iterator[Callable[[Input], Shown]]:
+        """A fresh agent's container, solved or with an answer in it, to use inputs on."""
+        task, seed = self.task, _seed(run_index)
+        with self._start_agent() as agent:
+            agent.set_network(task.solve_online)
+            if variant is Variant.REFERENCE:
+                solved = self._solve(agent, seed)
+                if solved.exit_code != 0:
+                    raise TaskError(f"{task.name}: solve.sh failed:\n{solved.output.strip()[-1000:]}")
+            if answer:
+                answer.put_in(agent, task.solve_user)
+            agent.put(docker.tar_folder(inputs[0].path.parent), _INPUTS)
+            agent.must_exec("chmod", "-R", "a+rX", _INPUTS)
+
+            def use(item: Input) -> Shown:
+                if item.program is None:
+                    agent.must_exec("chmod", "a+x", f"{_INPUTS}/{item.name}")
+                command = item.command(f"{_INPUTS}/{item.name}")
+                done = agent.exec(
+                    "sh", "-c", USE, "sh", *command, user=task.solve_user, env=seed, timeout=INPUT_SECONDS, split=True
+                )
+                return Shown(None, "") if done.timed_out else Shown(done.exit_code, done.output, done.errors)
+
+            yield use
+
     def stop(self) -> None:
         """End the runs in progress in other threads, by removing their containers."""
         self._stopped = True
@@ -368,25 +403,15 @@ class HarborRunner:
         mutant: Mutant | None = None,
         solve_limit: float = math.inf,
         verify_limit: float = math.inf,
+        answer: Answer | None = None,
     ) -> RunResult:
-        task = self.task
-        seed = {"PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
+        task, seed = self.task, _seed(run_index)
         shared = task.verifier is None
         with self._start_agent() as agent:
             if variant is Variant.REFERENCE:
                 agent.set_network(task.solve_online)
-                replace = {}
-                if mutant and mutant.file.origin:
-                    replace = {mutant.file.origin: self._planted(mutant)}
-                agent.put(docker.tar_folder(task.solution_dir, replace), "/solution")
-                agent.must_exec("chmod", "+x", "/solution/solve.sh")
                 limit = min(task.solve_timeout or math.inf, solve_limit)
-                solved = agent.exec(
-                    "bash", "-c", "/solution/solve.sh",
-                    user=task.solve_user,
-                    env={**seed, **task.solve_env},
-                    timeout=None if limit == math.inf else limit,
-                )
+                solved = self._solve(agent, seed, mutant, limit)
                 if solved.exit_code != 0:
                     how = f"took longer than {limit:g}s" if solved.timed_out else f"exited with code {solved.exit_code}"
                     return RunResult(
@@ -397,11 +422,29 @@ class HarborRunner:
                 if mutant is None and not self._solve_seconds:
                     self._solve_seconds = solved.duration
                     self._sources = self._find_sources(agent)
+            if answer:
+                answer.put_in(agent, task.solve_user)
             if shared:
                 return self._verify(agent, variant, run_index, seed, verify_limit)
             with self._start(task.verifier, task.verify_online) as verifier:
                 self._hand_over(agent, verifier)
                 return self._verify(verifier, variant, run_index, seed, verify_limit)
+
+    def _solve(
+        self, agent: docker.Container, seed: dict[str, str], mutant: Mutant | None = None, limit: float | None = None
+    ) -> docker.ExecResult:
+        """Run solve.sh, with the planted bug if that belongs in one of the files in solution/."""
+        task = self.task
+        replace = {mutant.file.origin: self._planted(mutant)} if mutant and mutant.file.origin else {}
+        agent.put(docker.tar_folder(task.solution_dir, replace), "/solution")
+        agent.must_exec("chmod", "+x", "/solution/solve.sh")
+        limit = limit or task.solve_timeout
+        return agent.exec(
+            "bash", "-c", "/solution/solve.sh",
+            user=task.solve_user,
+            env={**seed, **task.solve_env},
+            timeout=None if limit == math.inf else limit,
+        )
 
     def _hand_over(self, agent: docker.Container, verifier: docker.Container) -> None:
         """Copy the artifacts to the verifier, in Harbor's order.
@@ -505,6 +548,10 @@ class HarborRunner:
     def sources(self) -> list[Source]:
         """Known after the first reference run."""
         return self._sources
+
+
+def _seed(run_index: int) -> dict[str, str]:
+    return {"PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
 
 
 def _dockerfile(box: Box) -> compose.Build:
