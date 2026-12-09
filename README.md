@@ -31,7 +31,7 @@ An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) 
 
 A coding task for evaluating or training an AI agent is usually three things: a repo to start from, a reference solution, and hidden tests that decide whether the agent succeeded. When any of these is subtly broken, the task quietly gives wrong scores. An agent that does nothing can get full marks, a correct agent can fail by bad luck, or the agent can simply read the answer.
 
-These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, and with [a simple format of its own](#taskvets-own-task-format).
+These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, with [SWE-bench-style tasks](#swe-bench-style-tasks-without-docker) and with [a simple format of its own](#taskvets-own-task-format).
 
 ```
 $ taskvet check examples/flaky --runs 5
@@ -235,6 +235,27 @@ Containers can use the network unless the task turns it off, and Docker is not a
 
 Multi-step tasks, GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code.
 
+## SWE-bench-style tasks, without Docker
+
+taskvet reads tasks in the SWE-bench style straight from their folder, with the code from a git clone of the project. **The tests run directly on your machine**, so use this for code you trust, and install taskvet into a Python that has the project's dependencies.
+
+```
+bench/
+    repo/              a git clone of the project
+    tasks/my-task/
+        task.json      base_commit, fail_to_pass and pass_to_pass (pytest test ids)
+        gold.patch     the reference solution
+        test.patch     the hidden tests
+        problem.md     optional: what the agent is asked to do
+```
+
+```bash
+taskvet check bench/tasks/* --report reports/        # finds bench/repo by itself
+taskvet check my-task --repo ~/src/project           # or say where the clone is
+```
+
+A run passes when every test in `fail_to_pass` and `pass_to_pass` passes, and only those tests are run. If the project has a `src/` folder, it is put on `PYTHONPATH`. Patches that delete files aren't supported yet.
+
 ## taskvet's own task format
 
 For small Python tasks that don't need a container. **These run directly on your machine**, so only use this format for code you trust.
@@ -271,6 +292,7 @@ taskvet check tasks/* --runs 10             # more runs catch rarer flakes
 taskvet check path/to/task --mutants 50     # try more planted bugs and left-out parts (default 20 of each, 0 to skip)
 taskvet check path/to/task --jobs 1         # test them one at a time (default: up to 4 at once)
 taskvet check path/to/task --json           # machine-readable report
+taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 
 taskvet compare path/to/task --answers DIR             # which passing answers are different?

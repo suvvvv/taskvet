@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -176,7 +177,7 @@ def run_tests(
         for rel, content in (overrides or {}).items():
             (workspace / rel).write_text(content)
         junit_path = tmp_path / "junit.xml"
-        env = {**os.environ, "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {**os.environ, **dict(task.env), "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
         start = time.monotonic()
         try:
             completed = subprocess.run(
@@ -258,7 +259,7 @@ class LocalRunner:
         """A fresh copy of the code to use inputs on."""
         with tempfile.TemporaryDirectory(prefix="taskvet-") as tmp:
             workspace = build_workspace(self.task, variant, Path(tmp).resolve(), answer, with_tests)
-            env = {**os.environ, "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
+            env = {**os.environ, **dict(self.task.env), "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
 
             def use(item: Input) -> Shown:
                 command = item.command(str(item.path))
@@ -290,6 +291,6 @@ class LocalRunner:
         """The text of the Python files among the tests, by their path in the workspace."""
         root = self.task.tests_dir
         return {
-            f"{self.task.tests_dest}/{path.relative_to(root).as_posix()}": path.read_text(errors="replace")
+            posixpath.normpath(f"{self.task.tests_dest}/{path.relative_to(root).as_posix()}"): path.read_text(errors="replace")
             for path in sorted(root.rglob("*.py"))
         }

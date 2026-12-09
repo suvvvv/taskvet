@@ -276,11 +276,11 @@ def mutants_of(sources: list[Source], limit: int, instructions: str | None = Non
     return [_plant(*site) for site in spread(sites, limit)]
 
 
-def read_instructions(root: Path) -> str | None:
-    """What the agent is asked to do, if the task has it in ``instruction.md``."""
-    path = root / "instruction.md"
+def read_instructions(root: Path, name: str = "instruction.md") -> str | None:
+    """What the agent is asked to do, if the task has it in ``name``."""
+    path = root / name
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
 
 
 def generate_mutants(task: Task, limit: int) -> list[Mutant]:
-    return mutants_of(solution_sources(task), limit, read_instructions(task.root))
+    return mutants_of(solution_sources(task), limit, read_instructions(task.root, task.instructions_file))

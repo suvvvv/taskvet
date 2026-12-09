@@ -12,7 +12,7 @@ A task is a directory with a ``task.toml`` file and three folders:
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -30,6 +30,10 @@ class Task:
     solution_dir: Path
     tests_dir: Path
     tests_dest: str
+    env: tuple[tuple[str, str], ...] = ()  # environment variables for the test runs
+    notes: tuple[str, ...] = ()  # shown at the top of the report
+    tests_replace_files: bool = False  # the hidden tests may be new versions of files already in repo/
+    instructions_file: str = "instruction.md"
 
     @classmethod
     def load(cls, root: str | Path) -> "Task":

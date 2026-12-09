@@ -13,13 +13,19 @@ from . import __version__
 from .answers import load_answers
 from .checks import DEFAULT_MUTANTS, Report, Status, vet
 from .compare import compare, comparison_to_dict, format_comparison, load_inputs
+from . import swe
 from .harbor import HarborTask
 from .task import Task, TaskError
 
 
-def load_task(path: str, allowed_env: tuple[str, ...] = ()) -> Task | HarborTask:
-    """Load a task in either format. taskvet's own has a test_command; Harbor's has tests/test.sh or steps/."""
+def load_task(path: str, allowed_env: tuple[str, ...] = (), repo: str | None = None) -> Task | HarborTask:
+    """Load a task in any format. taskvet's own has a test_command; Harbor's has tests/test.sh or steps/;
+    the SWE-bench style has task.json, gold.patch and test.patch."""
     root = Path(path).resolve()
+    if swe.is_swe_task(root):
+        return swe.load(root, repo)
+    if repo is not None:
+        raise TaskError(f"{root}: --repo is only for tasks with task.json, gold.patch and test.patch")
     config = root / "task.toml"
     harbor_files = (root / "tests" / "test.sh").is_file() or (root / "steps").is_dir()
     if harbor_files and config.is_file() and "test_command" not in config.read_text():
@@ -60,6 +66,39 @@ def report_to_dict(report: Report) -> dict:
     }
 
 
+def markdown_report(report: Report) -> str:
+    """A short report for one task, to keep next to it or paste into an issue."""
+    fails = [c for c in report.checks if c.status is Status.FAIL]
+    warns = [c for c in report.checks if c.status is Status.WARN]
+    verdict = "All checks passed" if not (fails or warns) else f"{len(fails)} failed, {len(warns)} warning(s)"
+    lines = [f"# taskvet: {report.task.name}", "", f"**{verdict}** (taskvet {__version__}, {report.runs} runs per variant)"]
+    lines += [f"\n{note}" for note in getattr(report.task, "notes", ())]
+    lines += ["", "| | Check | Result |", "|---|---|---|"]
+    lines += [f"| {SYMBOLS[c.status]} {c.status.value} | {c.name} | {_cell(c.summary)} |" for c in report.checks]
+    for check in fails + warns:
+        lines += ["", f"## {check.name}", "", check.summary]
+        if check.details:
+            shown = check.details[:MARKDOWN_DETAILS]
+            more = len(check.details) - len(shown)
+            lines += ["", "```", *shown, *([f"... and {more} more lines (taskvet check --json shows all)"] if more else []), "```"]
+    return "\n".join(lines) + "\n"
+
+
+MARKDOWN_DETAILS = 40
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def write_reports(reports: list[Report], folder: str) -> None:
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    for report in reports:
+        name = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in report.task.name)
+        (out / f"{name}.md").write_text(markdown_report(report))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="taskvet",
@@ -78,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     check.add_argument(
         "--jobs", type=int, help="wrong solutions to test at the same time (default: up to 4, depending on the CPUs)"
+    )
+    check.add_argument(
+        "--report", metavar="DIR", help="also write a short Markdown report for each task into this folder"
     )
     against = sub.add_parser("compare", help="find answers that pass the tests but don't behave like the reference")
     against.add_argument("task", help="task directory, in taskvet's or Harbor's format")
@@ -103,6 +145,12 @@ def main(argv: list[str] | None = None) -> int:
             help="let Harbor tasks read this environment variable (repeatable; by default they can read none)",
         )
         command.add_argument("--json", action="store_true", help="print a JSON report")
+        command.add_argument(
+            "--repo",
+            metavar="PATH",
+            help="git clone with the code, for tasks with task.json, gold.patch and test.patch "
+            "(default: a folder named repo next to the task's folder or one level above it)",
+        )
     args = parser.parse_args(argv)
 
     if threading.current_thread() is threading.main_thread():
@@ -114,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
 def _compare(args: argparse.Namespace) -> int:
     try:
         answers, inputs = load_answers(args.answers), load_inputs(args.inputs) if args.inputs else None
-        task = load_task(args.task, tuple(args.env))
+        task = load_task(args.task, tuple(args.env), args.repo)
         result = compare(task, answers, inputs, not args.passed, lambda step: _show(f"{task.name}: {step}"), args.jobs)
     except (TaskError, ValueError) as e:
         _show("")
@@ -132,7 +180,7 @@ def _check(args: argparse.Namespace) -> int:
     reports, invalid = [], False
     for path in args.tasks:
         try:
-            task = load_task(path, tuple(args.env))
+            task = load_task(path, tuple(args.env), args.repo)
             reports.append(vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs))
         except (TaskError, ValueError) as e:
             _show("")
@@ -141,6 +189,8 @@ def _check(args: argparse.Namespace) -> int:
         finally:
             _show("")
 
+    if args.report and reports:
+        write_reports(reports, args.report)
     if args.json:
         print(json.dumps([report_to_dict(r) for r in reports], indent=2))
     elif reports:

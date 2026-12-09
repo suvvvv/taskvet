@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -95,11 +96,14 @@ def check_tests_hidden(task: Task) -> CheckResult:
     repo_contents = {path.read_bytes(): rel for rel, path in repo_files.items() if path.stat().st_size > 0}
     leaks = []
     for rel, path in _files(task.tests_dir).items():
-        dest = f"{task.tests_dest}/{rel}"
-        if dest in repo_files:
+        dest = posixpath.normpath(f"{task.tests_dest}/{rel}")
+        content = path.read_bytes()
+        if dest in repo_files and not task.tests_replace_files:
             leaks.append(f"{dest} already exists in repo/")
             continue
-        content = path.read_bytes()
+        if dest in repo_files and repo_files[dest].read_bytes() == content:
+            leaks.append(f"{dest} in repo/ is already the hidden version")
+            continue
         if content and content in repo_contents:
             leaks.append(f"tests/{rel} is identical to repo/{repo_contents[content]}")
 
@@ -316,7 +320,8 @@ def check_wrong_solutions(
         return [CheckResult(name, Status.SKIP, "disabled with --mutants 0") for name in names]
     if not reference.passed:
         return [CheckResult(name, Status.SKIP, "needs a passing reference solution") for name in names]
-    sources, instructions = runner.sources(), read_instructions(runner.task.root)
+    sources = runner.sources()
+    instructions = read_instructions(runner.task.root, getattr(runner.task, "instructions_file", "instruction.md"))
     parts, bugs = parts_of(sources, limit, instructions), mutants_of(sources, limit, instructions)
     wrong = [*parts, *bugs]
     if not wrong:
