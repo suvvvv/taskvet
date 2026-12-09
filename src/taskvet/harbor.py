@@ -32,8 +32,9 @@ from pathlib import Path, PurePosixPath
 from . import compose, docker
 from .answers import Answer
 from .mutate import Mutant, Source
-from .runner import FAILED, INPUT_SECONDS, PASSED, SKIPPED, USE, Input, RunResult, Shown, Variant, mutant_limit
+from .runner import FAILED, PASSED, SKIPPED, USE, Input, RunResult, Shown, Variant, mutant_limit
 from .task import TaskError
+from .vary import is_test_file
 
 _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
 # Where installing packages, or Python itself, puts Python files: hidden folders such as ~/.local and .venv,
@@ -275,6 +276,7 @@ class HarborRunner:
         self._projects: dict[int, dict] = {}  # checked compose files, by the id of their Box
         self._solve_seconds = 0.0
         self._sources: list[Source] = []
+        self._test_files: dict[str, str] = {}
         self._running: list[docker.Container] = []
         self._stopped = False
 
@@ -363,7 +365,7 @@ class HarborRunner:
 
     @contextmanager
     def workplace(
-        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int
+        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int, with_tests: bool = False
     ) -> Iterator[Callable[[Input], Shown]]:
         """A fresh agent's container, solved or with an answer in it, to use inputs on."""
         task, seed = self.task, _seed(run_index)
@@ -375,6 +377,8 @@ class HarborRunner:
                     raise TaskError(f"{task.name}: solve.sh failed:\n{solved.output.strip()[-1000:]}")
             if answer:
                 answer.put_in(agent, task.solve_user)
+            if with_tests:
+                agent.put(docker.tar_texts(self._test_files), "/")
             agent.put(docker.tar_folder(inputs[0].path.parent), _INPUTS)
             agent.must_exec("chmod", "-R", "a+rX", _INPUTS)
 
@@ -383,7 +387,7 @@ class HarborRunner:
                     agent.must_exec("chmod", "a+x", f"{_INPUTS}/{item.name}")
                 command = item.command(f"{_INPUTS}/{item.name}")
                 done = agent.exec(
-                    "sh", "-c", USE, "sh", *command, user=task.solve_user, env=seed, timeout=INPUT_SECONDS, split=True
+                    "sh", "-c", USE, "sh", *command, user=task.solve_user, env=seed, timeout=item.seconds, split=True
                 )
                 return Shown(None, "") if done.timed_out else Shown(done.exit_code, done.output, done.errors)
 
@@ -424,11 +428,19 @@ class HarborRunner:
                     self._sources = self._find_sources(agent)
             if answer:
                 answer.put_in(agent, task.solve_user)
+            look = variant is Variant.REFERENCE and mutant is None and not self._test_files
             if shared:
-                return self._verify(agent, variant, run_index, seed, verify_limit)
+                before = agent.changed_files() if look else set()
+                result = self._verify(agent, variant, run_index, seed, verify_limit)
+                if look:
+                    self._test_files = self._find_tests(agent, before)
+                return result
             with self._start(task.verifier, task.verify_online) as verifier:
                 self._hand_over(agent, verifier)
-                return self._verify(verifier, variant, run_index, seed, verify_limit)
+                result = self._verify(verifier, variant, run_index, seed, verify_limit)
+                if look:
+                    self._test_files = self._find_tests(verifier, set())
+                return result
 
     def _solve(
         self, agent: docker.Container, seed: dict[str, str], mutant: Mutant | None = None, limit: float | None = None
@@ -534,6 +546,25 @@ class HarborRunner:
         if not sources:
             sources = [Source(f"solution/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
         return sources
+
+    def _find_tests(self, container: docker.Container, before: set[str]) -> dict[str, str]:
+        """The Python files that test.sh brought with it, where it put them, such as tests it copied into the repo."""
+        solution = {source.path for source in self._sources}
+        found = {}
+        for path in sorted(container.changed_files()):
+            own = any(PurePosixPath(path).is_relative_to(folder) for folder in _OWN_FOLDERS)
+            if path.endswith(".py") and not own and path not in solution and not _INSTALLED.search(path):
+                text = _decode(container.read(path))
+                if text and (path not in before or is_test_file(PurePosixPath(path))):
+                    found[path] = text
+        if not any(is_test_file(PurePosixPath(path)) for path in found):  # they are run in /tests
+            for path in sorted(self.task.tests_dir.rglob("*.py")):
+                found["/tests/" + path.relative_to(self.task.tests_dir).as_posix()] = path.read_text(errors="replace")
+        return found
+
+    def test_files(self) -> dict[str, str]:
+        """The text of the Python files among the tests, by their path. Known after the first reference run."""
+        return self._test_files
 
     def _graded(self, path: str) -> bool:
         """Whether the verifier sees this file of the agent's container."""

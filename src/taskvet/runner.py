@@ -64,6 +64,7 @@ class Input:
 
     path: Path
     program: str | None  # what runs it; None: it says so itself, on a #! line
+    seconds: float = field(default_factory=lambda: INPUT_SECONDS)  # how long it may take
 
     @classmethod
     def of(cls, path: Path) -> "Input | None":
@@ -252,11 +253,11 @@ class LocalRunner:
 
     @contextmanager
     def workplace(
-        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int
+        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int, with_tests: bool = False
     ) -> Iterator[Callable[[Input], Shown]]:
-        """A fresh copy of the code, without the hidden tests, to use inputs on."""
+        """A fresh copy of the code to use inputs on."""
         with tempfile.TemporaryDirectory(prefix="taskvet-") as tmp:
-            workspace = build_workspace(self.task, variant, Path(tmp).resolve(), answer, with_tests=False)
+            workspace = build_workspace(self.task, variant, Path(tmp).resolve(), answer, with_tests)
             env = {**os.environ, "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
 
             def use(item: Input) -> Shown:
@@ -270,7 +271,7 @@ class LocalRunner:
                         env=env,
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
-                        timeout=INPUT_SECONDS,
+                        timeout=item.seconds,
                     )
                 except subprocess.TimeoutExpired:
                     return Shown(None, "")
@@ -284,3 +285,11 @@ class LocalRunner:
 
     def sources(self) -> list[Source]:
         return solution_sources(self.task)
+
+    def test_files(self) -> dict[str, str]:
+        """The text of the Python files among the tests, by their path in the workspace."""
+        root = self.task.tests_dir
+        return {
+            f"{self.task.tests_dest}/{path.relative_to(root).as_posix()}": path.read_text(errors="replace")
+            for path in sorted(root.rglob("*.py"))
+        }

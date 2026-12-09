@@ -5,8 +5,9 @@ part of the solution. Only lines the solution changes are mutated, because
 those are the lines the task is about.
 
 Changes that no test should have to notice are left out: assertions, the text
-of errors and log lines that the instructions don't mention, and ``return
-False`` becoming ``return None`` (it becomes ``return True`` instead).
+of errors and log lines that the instructions don't mention, default values of
+a private function that every call replaces, and ``return False`` becoming
+``return None`` (it becomes ``return True`` instead).
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ class _Mutator(ast.NodeTransformer):
         self.instructions = None if instructions is None else _one_line(instructions)
         self.target = target
         self.sites: list[tuple[int, str]] = []
+
+    def visit(self, node: ast.AST) -> ast.AST:
+        return node if getattr(node, "never_used", False) else super().visit(node)
 
     def _on_changed_line(self, node: ast.AST) -> bool:
         return getattr(node, "lineno", None) in self.changed_lines
@@ -163,6 +167,46 @@ class _Mutator(ast.NodeTransformer):
         return node
 
 
+def _parse(text: str) -> ast.Module:
+    """The code, with the default values marked that can't matter: those of a private function that every call replaces."""
+    tree = ast.parse(text)
+    functions: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, bool]]] = {}
+    calls: dict[str, list[ast.Call]] = {}
+    mentions: dict[str, int] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.setdefault(child.name, []).append((child, isinstance(node, ast.ClassDef)))
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+        if name:
+            mentions[name] = mentions.get(name, 0) + 1
+        if isinstance(node, ast.Call):
+            called = node.func
+            name = called.id if isinstance(called, ast.Name) else getattr(called, "attr", None)
+            calls.setdefault(name, []).append(node)
+    for name, found in functions.items():
+        # Only if all its uses are in view: one function of that name, which is always called and never passed around
+        if not name.startswith("_") or name.endswith("__") or len(found) > 1 or mentions.get(name, 0) != len(calls.get(name, ())):
+            continue
+        [(function, method)] = found
+        if not calls.get(name) or function.decorator_list:
+            continue
+        arguments = function.args
+        positional = [a.arg for a in (*arguments.posonlyargs, *arguments.args)][1 if method else 0 :]
+        defaults = dict(zip(reversed(positional), reversed(arguments.defaults)))
+        defaults |= {a.arg: d for a, d in zip(arguments.kwonlyargs, arguments.kw_defaults) if d}
+        for argument, default in defaults.items():
+            default.never_used = all(_passes(call, argument, positional) for call in calls[name])
+    return tree
+
+
+def _passes(call: ast.Call, argument: str, positional: list[str]) -> bool:
+    """Whether the call certainly gives this argument a value."""
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return False
+    return argument in positional[: len(call.args)] or any(k.arg == argument for k in call.keywords)
+
+
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 
@@ -187,7 +231,7 @@ def _changed_lines(before: str | None, after: str) -> set[int]:
 def _sites(file: Source, instructions: str | None) -> list[tuple[int, str]]:
     """The line and description of every bug that can be planted in the file."""
     try:
-        tree = ast.parse(file.after)
+        tree = _parse(file.after)
     except SyntaxError:
         return []
     survey = _Mutator(_changed_lines(file.before, file.after), instructions)
@@ -197,7 +241,7 @@ def _sites(file: Source, instructions: str | None) -> list[tuple[int, str]]:
 
 def _plant(file: Source, instructions: str | None, index: int, line: int, description: str) -> Mutant:
     mutator = _Mutator(_changed_lines(file.before, file.after), instructions, target=index)
-    mutated = mutator.visit(ast.parse(file.after))
+    mutated = mutator.visit(_parse(file.after))
     source = ast.unparse(ast.fix_missing_locations(mutated))
     return Mutant(file.path, line, description, source + "\n", file)
 

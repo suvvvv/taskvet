@@ -111,16 +111,34 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 
 Before changing a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
 
-To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, and the text of an error or log line that `instruction.md` doesn't mention. Some survivors are still harmless, so compare each one with the instructions.
+To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, the text of an error or log line that `instruction.md` doesn't mention, and default values of a private function when every call in the file passes its own. Some survivors are still harmless, so compare each one with the instructions.
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
 ## Find answers that passed but are wrong
 
-If you already have agents' answers to a task, `taskvet compare` shows which of the ones that pass the tests don't behave like the reference solution. You write a few small scripts that use the solution and print what it does, and taskvet runs them with the reference and with every answer:
+If you already have agents' answers to a task, `taskvet compare` shows which of the ones that pass the tests don't behave like the reference solution. For Python tests, you only need the answers:
 
 ```
 $ cd examples/unfinished-fix
+$ taskvet compare . --answers answers
+taskvet: users-unfinished-fix (2 answers, 21 inputs made from the tests)
+
+  2 of 2 answers passed the tests
+  ! DIFF  only-add.patch: on 1 input
+           users.rename(1, ' Grace ')    (from test_a_user_can_be_renamed)
+               reference: {1: 'Grace'}
+               only-add.patch: {1: ' Grace '}
+
+1 of 2 passing answers differs from the reference solution
+A difference isn't always a mistake: compare each one with the instructions.
+```
+
+taskvet takes the task's own tests, changes one value at a time, and compares what the test would have checked. Values come from small changes, from the solution and from the other tests.
+
+It can't find everything. It only changes values that are already in a test, one at a time, so it misses mistakes that need a new combination, such as two options that share a name. Some values it tries are ones the instructions say nothing about. For those cases, and for tests in other languages, write a few small scripts that use the solution and print what it does, and pass their folder:
+
+```
 $ taskvet compare . --answers answers --try inputs
 taskvet: users-unfinished-fix (2 answers, 2 inputs)
 
@@ -135,12 +153,13 @@ A difference isn't always a mistake: compare each one with the instructions.
 ```
 
 - **Answers:** one entry per answer in the folder. It can be a folder of files to copy over the starting code, a `.patch` or `.diff` file (a Harbor task's image then needs `git` or `patch`), or a Harbor trial that saved the agent's files as artifacts.
-- **Inputs:** `.py`, `.sh` and `.js` files, or any file that starts with `#!`. They can use any language, so this isn't only for Python tasks. Each one starts in the working directory, and they run in order of their names, in the same copy of the code. What they print and their exit code are compared, but not their error output. To compare a file the solution writes, print it.
+- **Your own inputs:** `.py`, `.sh` and `.js` files, or any file that starts with `#!`. They can use any language, so this isn't only for Python tasks. Each one starts in the working directory, and they run in order of their names, in the same copy of the code. What they print and their exit code are compared, but not their error output. To compare a file the solution writes, print it.
 - **Where to look:** the bugs and left-out parts that `taskvet check` says the tests missed are good places to start.
+- **Inputs made from the tests:** each one runs in its own process for at most 5 seconds, and is stopped if it tries to write outside its temporary folder, start a program or use the network. This prevents accidents but is not a sandbox. An answer that already shows something else on the unchanged test isn't compared on that test.
 
 An input is skipped if the reference doesn't do the same thing twice, and an answer is only reported if it differs both times. taskvet also tells you when the starting code agrees with the reference, so the answer broke something that worked, and when most answers agree with each other, because then the reference may be the one that's wrong.
 
-Comparing passing answers with the reference is an idea from research: see [PatchDiff](https://arxiv.org/abs/2503.15223) and [UTBoost](https://arxiv.org/abs/2506.09289), which use a language model to write the tests.
+Comparing passing answers with the reference is an idea from research: see [PatchDiff](https://arxiv.org/abs/2503.15223) and [UTBoost](https://arxiv.org/abs/2506.09289), which use a language model to write the tests. Making new inputs by changing existing tests is known as test amplification.
 
 ## Check every new task in CI
 
@@ -254,8 +273,9 @@ taskvet check path/to/task --jobs 1         # test them one at a time (default: 
 taskvet check path/to/task --json           # machine-readable report
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 
-taskvet compare path/to/task --answers DIR --try DIR            # which passing answers are different?
-taskvet compare path/to/task --answers DIR --try DIR --passed   # don't run the tests on them again
+taskvet compare path/to/task --answers DIR             # which passing answers are different?
+taskvet compare path/to/task --answers DIR --try DIR   # compare them on your own scripts
+taskvet compare path/to/task --answers DIR --passed    # don't run the tests on them again
 ```
 
 Several planted bugs and left-out parts are tested at the same time. taskvet first checks that the tests still pass when that many runs share the machine, and goes back to one at a time if they don't.
@@ -269,7 +289,7 @@ The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder h
 - Harbor: multi-step tasks
 - Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
-- Suggest inputs for `compare`, from the bugs the tests missed
+- Inputs for `compare` that combine values, and from tests in other languages
 - Planting bugs and leaving out parts in JavaScript, TypeScript and Go
 
 Ideas and bug reports are welcome. Please open an issue.

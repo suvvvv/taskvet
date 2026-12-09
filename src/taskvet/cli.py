@@ -85,7 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         "--answers", required=True, metavar="DIR", help="a folder, a .patch file or a Harbor trial for each answer"
     )
     against.add_argument(
-        "--try", required=True, metavar="DIR", dest="inputs", help="scripts that use the solution and print what it does"
+        "--try",
+        metavar="DIR",
+        dest="inputs",
+        help="scripts that use the solution and print what it does (default: taskvet makes inputs from the Python tests)",
     )
     against.add_argument(
         "--passed", action="store_true", help="the answers are known to pass, so don't run the tests on them again"
@@ -110,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _compare(args: argparse.Namespace) -> int:
     try:
-        answers, inputs = load_answers(args.answers), load_inputs(args.inputs)
+        answers, inputs = load_answers(args.answers), load_inputs(args.inputs) if args.inputs else None
         task = load_task(args.task, tuple(args.env))
         result = compare(task, answers, inputs, not args.passed, lambda step: _show(f"{task.name}: {step}"), args.jobs)
     except (TaskError, ValueError) as e:
@@ -120,7 +123,7 @@ def _compare(args: argparse.Namespace) -> int:
     finally:
         _show("")
     print(json.dumps(comparison_to_dict(result), indent=2) if args.json else format_comparison(result))
-    if not result.passed:
+    if len(result.untried) == len(result.passed):  # also if none passed
         return 2
     return 1 if result.different else 0
 

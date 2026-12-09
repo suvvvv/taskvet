@@ -1,3 +1,5 @@
+import pytest
+
 from taskvet.checks import _by_line
 from taskvet.mutate import Source, mutants_of
 
@@ -68,6 +70,36 @@ def test_only_the_text_of_an_error_is_left_alone():
 def test_log_text_is_left_alone_but_other_calls_are_not():
     after = 'log.info("a")\nself._logger.error("b")\nlogging.warning("c", 1)\nresult.error("d")\nmath.log("e")\n'
     assert descriptions(None, after, "") == [(3, "`1` -> `2`"), (4, "`'d'` -> `''`"), (5, "`'e'` -> `''`")]
+
+
+@pytest.mark.parametrize(
+    "calls, planted",
+    [
+        ("_get(5)", False),
+        ("_get(most=5)", False),
+        ("_get()", True),
+        ("_get(5) + _get()", True),
+        ("_get(*sizes)", True),
+        ("_get(**options)", True),
+        ("_get(5) + use(_get)", True),  # whoever gets it may call it without the argument
+        ("0", True),  # it's called somewhere else
+    ],
+)
+def test_a_default_that_every_call_replaces_is_left_alone(calls, planted):
+    after = f"def _get(most=1000):\n    return most\n\nresult = {calls}\n"
+    assert ((1, "`1000` -> `1001`") in descriptions(None, after)) == planted
+
+
+def test_defaults_of_methods():
+    after = "class Form:\n    def _get(self, files=10, *, size=20):\n        return files\n\n    def get(self, files=30):\n        return self._get({})\n"
+    default = {10: (2, "`10` -> `11`"), 20: (2, "`20` -> `21`"), 30: (5, "`30` -> `31`")}
+
+    def planted(call):
+        return [value for value, bug in default.items() if bug in descriptions(None, after.format(call))]
+
+    assert planted("files, size=1") == [30]  # get() is public, so anyone can call it
+    assert planted("files") == [20, 30]
+    assert planted("size=1") == [10, 30]
 
 
 def test_planting_skips_the_same_places_as_counting():

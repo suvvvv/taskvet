@@ -89,6 +89,17 @@ def tar_folder(folder: Path, replace: dict[str, str] | None = None, max_size: fl
     return buffer.getvalue()
 
 
+def tar_texts(files: dict[str, str]) -> bytes:
+    """A tar with these files, by their absolute path."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for path, text in files.items():
+            info, data = tarfile.TarInfo(path.lstrip("/")), text.encode()
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
 @dataclass
 class ExecResult:
     exit_code: int | None  # None if it timed out
