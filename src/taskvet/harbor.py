@@ -39,7 +39,10 @@ from .vary import is_test_file
 _TEMPLATE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*))?\}")
 # Where installing packages, or Python itself, puts Python files: hidden folders such as ~/.local and .venv,
 # lib/python3.x and system folders. They aren't the solution's own code.
-_INSTALLED = re.compile(r"/(site-packages|dist-packages|node_modules|lib/python3[^/]*|\.[^/]+)/|^/(usr|lib|proc|sys|tmp)/")
+_INSTALLED = re.compile(
+    r"/(site-packages|dist-packages|node_modules|lib/python3[^/]*|pkg/mod|vendor|\.[^/]+)/|^/(usr|lib|proc|sys|tmp)/"
+)
+_CODE = (".py", ".go")  # the languages whose solutions can have parts left out
 _OWN_FOLDERS = ("/solution", "/tests", "/logs")
 _INPUTS = "/taskvet-inputs"
 
@@ -509,9 +512,9 @@ class HarborRunner:
         return result
 
     def _find_sources(self, agent: docker.Container) -> list[Source]:
-        """The Python code the solution is made of, and how to plant a bug in it.
+        """The Python and Go code the solution is made of, and how to plant a bug in it.
 
-        First choice: Python files solve.sh added or changed. If such a file comes
+        First choice: Python and Go files solve.sh added or changed. If such a file comes
         word for word from solution/, bugs are planted there, before solve.sh runs, so
         anything solve.sh makes with the code is affected too. Otherwise (a patch, for
         example) they are planted after solve.sh.
@@ -530,8 +533,9 @@ class HarborRunner:
         sources = []
         with self._start_agent() as untouched:
             changed = agent.changed_files()
-            changed |= {path for path, _ in agent.checksums("*.py") - untouched.checksums("*.py")}
-            for path in sorted(p for p in changed if p.endswith(".py")):
+            for pattern in ("*.py", "*.go"):
+                changed |= {path for path, _ in agent.checksums(pattern) - untouched.checksums(pattern)}
+            for path in sorted(p for p in changed if p.endswith(_CODE)):
                 if any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS):
                     continue
                 after = _decode(agent.read(path))

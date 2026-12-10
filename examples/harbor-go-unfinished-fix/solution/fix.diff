@@ -1,0 +1,28 @@
+diff --git a/shop.go b/shop.go
+index fb4d99a..7527139 100644
+--- a/shop.go
++++ b/shop.go
+@@ -1,13 +1,21 @@
+ // Package shop prices orders.
+ package shop
+ 
+-// Shipping is the cost of sending an order.
++import "strings"
++
++// Shipping is the cost of sending an order: free from 100, half price for members.
+ func Shipping(total int, member bool) int {
++	if total >= 100 {
++		return 0
++	}
+ 	price := 5
++	if member {
++		price /= 2
++	}
+ 	return price
+ }
+ 
+ // Label is the name printed on the parcel.
+ func Label(name string) string {
+-	return name
++	return strings.TrimSpace(name)
+ }

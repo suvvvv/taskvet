@@ -39,7 +39,7 @@ _LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "criti
 
 @dataclass(frozen=True)
 class Source:
-    """A Python file that the solution adds or changes."""
+    """A Python or Go file that the solution adds or changes. Bugs are planted only in Python."""
 
     path: str  # relative to the workspace root, or absolute in a container
     before: str | None  # None for a new file
@@ -248,6 +248,8 @@ def _plant(file: Source, instructions: str | None, index: int, line: int, descri
 
 def control(file: Source) -> Mutant:
     """The file with no bug, rewritten the way mutants are. If the tests fail on it, its mutants prove nothing."""
+    if not file.path.endswith(".py"):
+        return Mutant(file.path, 0, "no change", file.after, file)  # left-out parts of it aren't rewritten
     return Mutant(file.path, 0, "no change", ast.unparse(ast.parse(file.after)) + "\n", file)
 
 
@@ -272,7 +274,8 @@ def mutants_of(sources: list[Source], limit: int, instructions: str | None = Non
     """Mutants of every file, spread evenly if there are more than ``limit``."""
     if limit <= 0:
         return []
-    sites = [(file, instructions, i, *site) for file in sources for i, site in enumerate(_sites(file, instructions))]
+    python = [file for file in sources if file.path.endswith(".py")]
+    sites = [(file, instructions, i, *site) for file in python for i, site in enumerate(_sites(file, instructions))]
     return [_plant(*site) for site in spread(sites, limit)]
 
 

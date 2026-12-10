@@ -11,6 +11,9 @@ Parts that no test should have to notice are skipped: comments, docstrings, type
 hints, assertions, imports (except in ``__init__.py``, where they decide what the
 package offers), and the text of errors and log lines that the instructions
 don't mention.
+
+Go files are split the same way. Only comments, spacing and imports are skipped
+there, and a part that doesn't compile when left out isn't counted.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import textwrap
 import warnings
 from dataclasses import dataclass
 
+from . import golang
 from .mutate import Mutant, Source, _Mutator, spread
 
 _Block = tuple[int, int, int, int]  # lines [i1:i2] of the old file became lines [j1:j2] of the new one
@@ -91,7 +95,13 @@ def _without(before: list[str], after: list[str], blocks: list[_Block]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _valid(source: str) -> bool:
+def is_go(path: str) -> bool:
+    return path.endswith(".go")
+
+
+def _valid(path: str, source: str) -> bool:
+    if is_go(path):
+        return golang.valid(source)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -101,18 +111,22 @@ def _valid(source: str) -> bool:
     return True
 
 
+def _the_essence(path: str, source: str, instructions: str | None) -> str:
+    return golang.essence(source) if is_go(path) else _essence(path, source, instructions)
+
+
 def _parts(file: Source, instructions: str | None) -> list[Part]:
-    if file.before is None or not _valid(file.after):
+    if file.before is None or not _valid(file.path, file.after):
         return []
     before, after = file.before.splitlines(), file.after.splitlines()
     blocks = _blocks(before, after)
-    whole = _essence(file.path, file.after, instructions)
+    whole = _the_essence(file.path, file.after, instructions)
     parts, start = [], 0
     while start < len(blocks):
-        # Take as many blocks as it needs to still be Python
+        # Take as many blocks as it needs to still be valid code
         for end in range(start + 1, len(blocks) + 1):
             source = _without(before, after, blocks[start:end])
-            if _valid(source):
+            if _valid(file.path, source):
                 break
         else:
             start += 1
@@ -120,9 +134,10 @@ def _parts(file: Source, instructions: str | None) -> list[Part]:
         i1, _, j1, _ = blocks[start]
         _, i2, _, j2 = blocks[end - 1]
         start = end
-        if _essence(file.path, source, instructions) != whole:
-            # Rewritten the way mutants are, so that the same control covers both
-            source = ast.unparse(ast.parse(source)) + "\n"
+        if _the_essence(file.path, source, instructions) != whole:
+            if not is_go(file.path):
+                # Rewritten the way mutants are, so that the same control covers both
+                source = ast.unparse(ast.parse(source)) + "\n"
             line = min(j1 + 1, max(len(after), 1))
             parts.append(Part(file.path, line, "left out", source, file, tuple(before[i1:i2]), tuple(after[j1:j2])))
     return parts
@@ -137,7 +152,7 @@ _SHOWN = 5
 
 
 def _diff(mark: str, lines: list[str]) -> list[str]:
-    code = [f"    {mark} {line}" for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    code = [f"    {mark} {line}" for line in lines if line.strip() and not line.lstrip().startswith(("#", "//"))]
     if len(code) > _SHOWN:
         code = code[: _SHOWN - 1] + [f"    {mark} ... {len(code) - _SHOWN + 1} more lines"]
     return code

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -289,10 +290,15 @@ class _Outcome:
     caught: int = 0
     survivors: list[Mutant] = field(default_factory=list)
     ungraded: int = 0  # it broke solve.sh itself, so the tests never saw it
+    uncompiled: int = 0  # Go only: the code didn't build without it, which no agent would hand in
 
     @property
     def total(self) -> int:
         return self.caught + len(self.survivors)
+
+
+# What `go test` says when the code doesn't compile
+_GO_BUILD_FAILED = re.compile(r"\[(build|setup) failed\]|declared and not used|imported and not used")
 
 
 def _outcome(results: list[tuple[Mutant, RunResult]]) -> _Outcome:
@@ -302,6 +308,8 @@ def _outcome(results: list[tuple[Mutant, RunResult]]) -> _Outcome:
             outcome.survivors.append(mutant)
         elif result.error and result.error.startswith("solve.sh"):
             outcome.ungraded += 1
+        elif mutant.path.endswith(".go") and _GO_BUILD_FAILED.search(result.output or ""):
+            outcome.uncompiled += 1
         else:
             outcome.caught += 1
     return outcome
@@ -355,13 +363,15 @@ def check_wrong_solutions(
 
 def _check_parts(name: str, parts: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
     if not parts:
-        return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python file")
+        return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python or Go file")
     details = [_shorten(_printable(line)) for part in outcome.survivors for line in describe(part)]
     if outcome.survivors:
         details.append("an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up")
     details += notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more part(s) made solve.sh fail when left out, so they are not counted")
+    if outcome.uncompiled:
+        details.append(f"{outcome.uncompiled} more part(s) don't compile when left out, so they are not counted")
     if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no part could be left out", details)
     summary = f"the tests fail without {outcome.caught} of {outcome.total} part(s)"
@@ -370,7 +380,7 @@ def _check_parts(name: str, parts: list[Mutant], outcome: _Outcome, notes: list[
 
 def _check_bugs(name: str, bugs: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
     if not bugs:
-        return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate")
+        return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate (bugs are planted only in Python so far)")
     details = _by_line(outcome.survivors) + notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
