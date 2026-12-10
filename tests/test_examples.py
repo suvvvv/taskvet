@@ -90,6 +90,20 @@ def test_a_warning_marked_as_checked_stays_quiet_until_its_code_changes(tmp_path
     assert any(d.startswith("not caught: grading.py:3") for d in again.details)
 
 
+def test_a_surviving_bug_comes_with_an_input_that_shows_it():
+    mutation = vet(Task.load(EXAMPLES / "weak-boundary-test"), runs=1).checks[-1]
+    assert mutation.summary == "4 of 6 planted bugs caught; 2 of the 2 missed shown to give a wrong result"
+    at = mutation.details.index("    shown wrong by: grade(50)  (from test_high_score_passes)")
+    assert mutation.details[at + 1 : at + 3] == ["        reference: 'pass'", "        with `>=` -> `>`: 'fail'"]
+    assert "for one shown wrong, a test with that input catches it" in mutation.details
+
+
+def test_looking_for_proof_can_be_turned_off():
+    mutation = vet(Task.load(EXAMPLES / "weak-boundary-test"), runs=1, proof=False).checks[-1]
+    assert mutation.summary == "4 of 6 planted bugs caught"
+    assert not any("shown wrong" in d or "check by hand" in d for d in mutation.details)
+
+
 def test_mutants_can_be_turned_off():
     report = vet(Task.load(EXAMPLES / "good"), runs=1, mutants=0)
     assert report.checks[-1].status is Status.SKIP

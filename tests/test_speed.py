@@ -98,7 +98,7 @@ def test_a_bug_that_never_ends_is_not_given_the_whole_time_limit(tmp_path, monke
     tests = "from grading import grade\n\n\ndef test_it():\n    assert grade(3) == 3\n"
     start = time.monotonic()
     # Counting in steps of 2 never reaches 3. Starting from 1 is harmless
-    assert mutation(make_task(tmp_path, tests, solution)).summary == "3 of 4 planted bugs caught"
+    assert mutation(make_task(tmp_path, tests, solution)).summary.split(";")[0] == "3 of 4 planted bugs caught"
     assert time.monotonic() - start < 60  # the task's own limit is 300 seconds
 
 

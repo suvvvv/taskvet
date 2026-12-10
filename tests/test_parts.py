@@ -116,7 +116,7 @@ def test_an_untested_part_is_reported():
     report = vet(Task.load(EXAMPLES / "unfinished-fix"), runs=1)
     needed, bugs = report.checks[-2:]
     assert needed.status is Status.WARN
-    assert needed.summary == "the tests fail without 1 of 2 part(s)"
+    assert needed.summary == "the tests fail without 1 of 2 part(s); 1 of the 1 left out shown to give a wrong result"
     assert _plain(needed.details[:3]) == [
         "can be left out: users.py:11",
         "    - self.names[user_id] = name",
@@ -142,7 +142,7 @@ def test_parts_are_left_out_in_containers(tmp_path, solve):
     (root / "solution" / "shipping.py").write_text(FIXED if solve.startswith("cp") else "# not used\n")
     (root / "solution" / "solve.sh").write_text(f"#!/bin/bash\nset -e\n{solve}\n")
     needed = vet(load_task(str(root)), runs=1).checks[-2]
-    assert (needed.status, needed.summary) == (Status.WARN, "the tests fail without 1 of 2 part(s)")
+    assert (needed.status, needed.summary.split(";")[0]) == (Status.WARN, "the tests fail without 1 of 2 part(s)")
     assert _plain(needed.details[:3]) == [
         "can be left out: /app/shop/shipping.py:7",
         "    - return name",

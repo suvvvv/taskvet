@@ -170,6 +170,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     check.add_argument("--short", action="store_true", help="print one line per task: its verdict and where the problems are")
     check.add_argument(
+        "--no-proof",
+        action="store_true",
+        help="don't look for inputs that show a surviving wrong solution giving a wrong result (faster)",
+    )
+    check.add_argument(
         "--report", metavar="DIR", help="also write a short Markdown report for each task into this folder"
     )
     against = sub.add_parser("compare", help="find answers that pass the tests but don't behave like the reference")
@@ -238,7 +243,9 @@ def _check(args: argparse.Namespace) -> int:
     for path in args.tasks:
         try:
             task = load_task(path, tuple(args.env), args.repo, args.metric)
-            reports.append(vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs))
+            reports.append(
+                vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs, not args.no_proof)
+            )
         except (TaskError, ValueError) as e:
             _show("")
             print(f"taskvet: {e}", file=sys.stderr)

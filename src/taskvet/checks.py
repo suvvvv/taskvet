@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .compare import Proof, prove
 from .harbor import HarborRunner, HarborTask
 from .mutate import Mutant, control, mutants_of, read_instructions
 from .parts import describe, parts_of
 from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
-from .task import Task
+from .task import Task, TaskError
 
 
 class Status(Enum):
@@ -54,12 +55,14 @@ def vet(
     mutants: int = DEFAULT_MUTANTS,
     progress: Callable[[str], None] = lambda step: None,
     jobs: int | None = None,
+    proof: bool = True,
 ) -> Report:
     """Run every check on the task.
 
     Tests run ``runs`` times per variant, plus once per mutant and once per left-out part of the solution (at most
     ``mutants`` of each; 0 skips both checks) and at least once per file these are in. Up to ``jobs`` of them are
-    tested at the same time (by default, what the machine can take).
+    tested at the same time (by default, what the machine can take). With ``proof``, taskvet looks for an input
+    that shows each surviving wrong solution giving a wrong result.
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
@@ -82,7 +85,7 @@ def vet(
             check_fail_to_pass(reference[0], baseline[0]),
             check_stable(reference, baseline),
             check_time(task, reference),
-            *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity),
+            *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
         ]
     return Report(task, runs, checks)
 
@@ -268,19 +271,45 @@ def part_id(part: Mutant) -> str:
     return _id("part", part.path, *part.removed, "+", *part.added)
 
 
-def _by_line(survivors: list[Mutant]) -> list[str]:
+def _by_line(survivors: list[Mutant], proofs: dict[Mutant, Proof | None] | None = None) -> list[str]:
     """The bugs the tests missed, one entry per line of code (with the id to mark it as checked),
-    followed by the code itself."""
+    followed by the code itself and, if taskvet looked, an input that shows the bug. Lines with such an input come first."""
+    proofs = proofs or {}
     lines: dict[tuple[str, int], list[Mutant]] = {}
     for mutant in survivors:
         lines.setdefault((mutant.path, mutant.line), []).append(mutant)
-    details = []
+    entries = []
     for (path, number), group in lines.items():
         bugs = Counter(m.description for m in group)
         listed = ", ".join(bug if times == 1 else f"{bug} ({times} places)" for bug, times in bugs.items())
         code = group[0].file.after.splitlines()[number - 1].strip()
-        details += [f"not caught: {path}:{number}: {listed}  [{_line_id(group[0])}]", f"    {_shorten(_printable(code))}"]
-    return details
+        lines_ = [f"not caught: {path}:{number}: {listed}  [{_line_id(group[0])}]", f"    {_shorten(_printable(code))}"]
+        proven = next((m for m in group if proofs.get(m)), None)
+        shown = proofs[proven] if proven else None
+        lines_ += _proof_lines(shown, all(m in proofs for m in group), f"with {proven.description}" if proven else "")
+        entries.append((shown is None, lines_))
+    entries.sort(key=lambda entry: entry[0])  # stable: shown ones first, otherwise in order
+    return [line for _, lines_ in entries for line in lines_]
+
+
+def _proof_lines(shown: Proof | None, looked: bool, label: str = "", indent: str = "    ") -> list[str]:
+    if shown:
+        where = f"  (from {shown.test})" if shown.test else ""
+        return [
+            _shorten(_printable(f"{indent}shown wrong by: {shown.statement}{where}")),
+            _shorten(_printable(f"{indent}    reference: {shown.reference}")),
+            _shorten(_printable(f"{indent}    {label or 'with this change'}: {shown.wrong}")),
+        ]
+    if looked:
+        return [f"{indent}not shown wrong by inputs made from the tests: may be harmless, check by hand"]
+    return []
+
+
+def _shown_count(survivors: list[Mutant], proofs: dict[Mutant, Proof | None], noun: str) -> str:
+    if not any(m in proofs for m in survivors):
+        return ""
+    shown = sum(1 for m in survivors if proofs.get(m))
+    return f"; {shown} of the {len(survivors)} {noun} shown to give a wrong result"
 
 
 def _unchecked(survivors: list[Mutant], checked: set[str], id_of: Callable[[Mutant], str]) -> tuple[list[Mutant], int]:
@@ -364,8 +393,12 @@ def check_wrong_solutions(
     limit: int,
     progress: Callable[[str], None],
     jobs: int = 1,
+    proof: bool = True,
 ) -> list[CheckResult]:
-    """Make the solution wrong, by leaving out a part or planting a small bug. The tests should notice each time."""
+    """Make the solution wrong, by leaving out a part or planting a small bug. The tests should notice each time.
+
+    With ``proof``, the wrong solutions that pass are tried on inputs made from the tests, to show which ones
+    give a wrong result (see compare.prove)."""
     names = needed, caught = "Tests need every part of the solution", "Tests catch small bugs in the solution"
     if limit <= 0:
         return [CheckResult(name, Status.SKIP, "disabled with --mutants 0") for name in names]
@@ -399,24 +432,46 @@ def check_wrong_solutions(
     split = sum(p.file not in failed for p in parts)
     pairs = list(zip(tried, results))
     checked = read_checked(runner.task.root)
+    part_outcome, bug_outcome = _outcome(pairs[:split]), _outcome(pairs[split:])
+    proofs: dict[Mutant, Proof | None] = {}
+    unchecked = [m for m in part_outcome.survivors if part_id(m) not in checked]
+    unchecked += [m for m in bug_outcome.survivors if _line_id(m) not in checked]
+    proof_notes = []
+    if proof and unchecked:
+        try:
+            proofs = prove(runner, unchecked, jobs, progress)
+        except TaskError as e:
+            proof_notes.append(f"couldn't look for inputs that show these: {e}")
     return [
-        _check_parts(needed, parts, _outcome(pairs[:split]), notes, checked),
-        _check_bugs(caught, bugs, _outcome(pairs[split:]), notes, checked),
+        _check_parts(needed, parts, part_outcome, notes + proof_notes, checked, proofs),
+        _check_bugs(caught, bugs, bug_outcome, notes + proof_notes, checked, proofs),
     ]
 
 
 def _check_parts(
-    name: str, parts: list[Mutant], outcome: _Outcome, notes: list[str], checked: set[str] = frozenset()
+    name: str,
+    parts: list[Mutant],
+    outcome: _Outcome,
+    notes: list[str],
+    checked: set[str] = frozenset(),
+    proofs: dict[Mutant, Proof | None] | None = None,
 ) -> CheckResult:
     if not parts:
         return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python or Go file")
     survivors, marked = _unchecked(outcome.survivors, checked, part_id)
-    details = []
+    proofs = proofs or {}
+    entries = []
     for part in survivors:
         where, *code = describe(part)
-        details += [_shorten(_printable(f"{where}  [{part_id(part)}]")), *(_shorten(_printable(line)) for line in code)]
+        lines_ = [_shorten(_printable(f"{where}  [{part_id(part)}]")), *(_shorten(_printable(line)) for line in code)]
+        lines_ += _proof_lines(proofs.get(part), part in proofs, "without this part")
+        entries.append((not proofs.get(part), lines_))
+    entries.sort(key=lambda entry: entry[0])
+    details = [line for _, lines_ in entries for line in lines_]
     if survivors:
         details.append("an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up")
+        if any(proofs.get(p) for p in survivors):
+            details.append("for one shown wrong, a test with that input catches it")
         details.append(_HOW_TO_CHECK)
     details += _checked_note(marked, "part(s)") + notes
     if outcome.ungraded:
@@ -426,23 +481,30 @@ def _check_parts(
     if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no part could be left out", details)
     summary = f"the tests fail without {outcome.caught} of {outcome.total} part(s)"
+    summary += _shown_count(survivors, proofs, "left out")
     if marked:
         summary += f", {marked} marked as checked"
     return CheckResult(name, Status.WARN if survivors else Status.PASS, summary, details)
 
 
 def _check_bugs(
-    name: str, bugs: list[Mutant], outcome: _Outcome, notes: list[str], checked: set[str] = frozenset()
+    name: str,
+    bugs: list[Mutant],
+    outcome: _Outcome,
+    notes: list[str],
+    checked: set[str] = frozenset(),
+    proofs: dict[Mutant, Proof | None] | None = None,
 ) -> CheckResult:
     if not bugs:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate (bugs are planted only in Python so far)")
     survivors, marked = _unchecked(outcome.survivors, checked, _line_id)
-    details = _by_line(survivors) + _checked_note(marked, "planted bug(s)") + notes
+    proofs = proofs or {}
+    details = _by_line(survivors, proofs) + _checked_note(marked, "planted bug(s)") + notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
     if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no planted bug could be tested", details)
-    summary = f"{outcome.caught} of {outcome.total} planted bugs caught"
+    summary = f"{outcome.caught} of {outcome.total} planted bugs caught" + _shown_count(survivors, proofs, "missed")
     if marked:
         summary += f", {marked} marked as checked"
     if not survivors:
@@ -454,5 +516,7 @@ def _check_bugs(
             return CheckResult(name, Status.WARN, summary, details)
         return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
     details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
+    if any(proofs.get(m) for m in survivors):
+        details.append("for one shown wrong, a test with that input catches it")
     details.append(_HOW_TO_CHECK)
     return CheckResult(name, Status.WARN, summary, details)

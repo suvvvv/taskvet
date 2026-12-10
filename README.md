@@ -20,12 +20,15 @@ taskvet check path/to/task
 Here is part of the report for a task that says a score of 50 or more passes, but has no test that uses 50:
 
 ```
-  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
+  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
                if score >= 50:
+               shown wrong by: grade(50)  (from test_high_score_passes)
+                   reference: 'pass'
+                   with `>=` -> `>`: 'fail'
 ```
 
-An agent that wrote `score > 50` would pass this task. Adding `assert grade(50) == "pass"` catches both bugs.
+An agent that wrote `score > 50` would pass this task. taskvet found the input that shows it: `grade(50)`. Adding `assert grade(50) == "pass"` catches both bugs.
 
 ## Why
 
@@ -75,11 +78,15 @@ A wrong answer is often half of the right one. In [`examples/unfinished-fix`](ht
 ```
 $ taskvet check examples/unfinished-fix
 ...
-  ! WARN  Tests need every part of the solution: the tests fail without 1 of 2 part(s)
+  ! WARN  Tests need every part of the solution: the tests fail without 1 of 2 part(s); 1 of the 1 left out shown to give a wrong result
            can be left out: users.py:11  [31308538]
                - self.names[user_id] = name
                + self.names[user_id] = name.strip()
+               shown wrong by: users.rename(1, ' Grace ')  (from test_a_user_can_be_renamed)
+                   reference: {1: 'Grace'}
+                   without this part: {1: ' Grace '}
            an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up
+           for one shown wrong, a test with that input catches it
            to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 ```
 
@@ -97,6 +104,7 @@ $ taskvet check examples/harbor-go-unfinished-fix
                + }
            an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up
            to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
+           couldn't look for inputs that show these: taskvet makes inputs only from Python tests so far
            1 more part(s) don't compile when left out, so they are not counted
 ```
 
@@ -117,10 +125,14 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
-  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
+  ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
                if score >= 50:
+               shown wrong by: grade(50)  (from test_high_score_passes)
+                   reference: 'pass'
+                   with `>=` -> `>`: 'fail'
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+           for one shown wrong, a test with that input catches it
            to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 
 0 failed, 1 warning(s)
@@ -129,6 +141,12 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
 Before changing a file, taskvet checks that the tests still pass when the file is only reformatted, so a "caught" bug really was caught.
 
 To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, the text of an error or log line that `instruction.md` doesn't mention, and default values of a private function when every call in the file passes its own. Some survivors are still harmless, so compare each one with the instructions.
+
+### Proof for each survivor
+
+A surviving bug is only a real gap if some input gives a wrong result with it. So for each survivor, taskvet takes the task's own Python tests, changes one value at a time (the same inputs as [`taskvet compare`](#find-answers-that-passed-but-are-wrong)), and runs them on the reference and on the buggy version. If an input gives a different result, the report shows it: `shown wrong by: grade(50)`, with what the reference and the buggy version return. That input, turned into an assertion, is the missing test. Survivors shown wrong come first.
+
+If no input tells them apart, the report says `not shown wrong by inputs made from the tests: may be harmless, check by hand`. Many of these change nothing that matters, but not all: the right input may need a value the tests never use. Checking for proof takes one or two extra runs per survivor; `--no-proof` skips it. For tests in other languages, taskvet can't make inputs yet.
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
@@ -231,10 +249,14 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
-  ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught
+  ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`  [af0c583f]
                if total >= 100:
+               shown wrong by: shipping(100)  (from test_small_order_pays_shipping)
+                   reference: 0
+                   with `>=` -> `>`: 5
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+           for one shown wrong, a test with that input catches it
            to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 
 0 failed, 1 warning(s)
@@ -324,6 +346,8 @@ taskvet check path/to/task --jobs 1         # test them one at a time (default: 
 taskvet check path/to/task --json           # machine-readable report
 taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
 taskvet check tasks/* --short                # one line per task: its verdict and where the problems are
+taskvet check path/to/task --no-proof       # don't look for inputs that show each survivor is wrong (faster)
+taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 
 taskvet compare path/to/task --answers DIR             # which passing answers are different?

@@ -17,6 +17,7 @@ from typing import Protocol
 
 from .answers import Answer, AnswerError
 from .harbor import HarborRunner, HarborTask
+from .mutate import Mutant
 from .runner import Input, LocalRunner, Shown, Variant
 from .task import Task, TaskError
 from .vary import Plan, choose, is_test_file, make_plan
@@ -74,7 +75,9 @@ class _Inputs(Protocol):
 
     results: dict[str, InputResult]
 
-    def show(self, variant: Variant, answer: Answer | None, run_index: int) -> dict[str, Shown]: ...
+    def show(
+        self, variant: Variant, answer: Answer | None, run_index: int, mutant: Mutant | None = None
+    ) -> dict[str, Shown]: ...
 
     def comparable(self, key: str, shown: dict[str, Shown]) -> bool: ...
 
@@ -93,10 +96,12 @@ class _Given:
             elif not first[item.name].same(second[item.name]):
                 result.skipped = "the reference solution doesn't do the same thing every time"
 
-    def show(self, variant: Variant, answer: Answer | None, run_index: int) -> dict[str, Shown]:
+    def show(
+        self, variant: Variant, answer: Answer | None, run_index: int, mutant: Mutant | None = None
+    ) -> dict[str, Shown]:
         shown: list[Shown] = []
         while len(shown) < len(self.inputs):
-            with self.runner.workplace(variant, answer, self.inputs, run_index) as use:
+            with self.runner.workplace(variant, answer, self.inputs, run_index, mutant=mutant) as use:
                 for item in self.inputs[len(shown) :]:
                     shown.append(use(item))
                     if shown[-1].timed_out:  # it may still be running, so the next one gets a fresh place
@@ -132,8 +137,10 @@ class _Own:
     def _input(path: Path) -> Input:
         return Input(path, "python3", seconds=20 * BUDGET)
 
-    def show(self, variant: Variant, answer: Answer | None, run_index: int) -> dict[str, Shown]:
-        with self.runner.workplace(variant, answer, [self.script], run_index, with_tests=True) as use:
+    def show(
+        self, variant: Variant, answer: Answer | None, run_index: int, mutant: Mutant | None = None
+    ) -> dict[str, Shown]:
+        with self.runner.workplace(variant, answer, [self.script], run_index, with_tests=True, mutant=mutant) as use:
             done = use(self.script)
         shown = {}
         for line in done.output.splitlines():
@@ -224,6 +231,73 @@ def compare(
         own=not inputs,
         untried=untried,
     )
+
+
+@dataclass(frozen=True)
+class Proof:
+    """An input on which a wrong solution that passes the tests does something else than the reference."""
+
+    statement: str  # the input: a test's call with one value changed
+    test: str | None  # the test it was made from
+    reference: str  # what the reference shows there
+    wrong: str  # and what the wrong solution shows
+
+
+def prove(
+    runner: LocalRunner | HarborRunner,
+    wrong: list[Mutant],
+    jobs: int = 1,
+    progress: Callable[[str], None] = lambda step: None,
+) -> dict[Mutant, Proof | None]:
+    """For each wrong solution that passed the tests, look for an input from the task's own tests on which it
+    shows something else than the reference. None: no such input was found, so the change may be harmless.
+
+    Raises TaskError if taskvet can't make inputs from these tests (only Python tests work so far).
+    """
+    with tempfile.TemporaryDirectory(prefix="taskvet-") as tmp:
+        plan = _plan(runner)
+        if not plan.tests:
+            raise TaskError("taskvet makes inputs only from Python tests so far")
+        progress("making inputs from the tests, to check the survivors")
+        trying = _Own(runner, plan, Path(tmp))
+        if not trying.results:
+            raise TaskError("taskvet can't make inputs from these tests")
+
+        def find(mutant: Mutant) -> Proof | None:
+            first = trying.show(Variant.REFERENCE, None, 0, mutant)
+            keys = [key for key in trying.results if _differs(trying, key, first)]
+            if not keys:
+                return None
+            again = trying.show(Variant.REFERENCE, None, 1, mutant)  # the same difference twice, to be sure
+            keys = [key for key in keys if _differs(trying, key, again) and again[key].same(first[key])]
+            if not keys:
+                return None
+            key = min(keys, key=lambda k: len(trying.results[k].name))  # the shortest input reads best
+            result = trying.results[key]
+            expected, got = _around_difference(*_first_difference(result.expected, first[key], _line))
+            return Proof(_line(result.name), result.test, expected, got)
+
+        found: dict[Mutant, Proof | None] = {}
+        with ThreadPoolExecutor(max(1, jobs)) as pool:
+            futures = {pool.submit(find, mutant): mutant for mutant in wrong}
+            for done, future in enumerate(as_completed(futures), 1):
+                found[futures[future]] = future.result()
+                progress(f"looking for inputs that show the survivors: {done} of {len(wrong)}")
+        return found
+
+
+def _around_difference(one: str, two: str, before: int = 25, width: int = 70) -> tuple[str, str]:
+    """Two long values, cut to the part where they first differ."""
+    if len(one) <= width and len(two) <= width:
+        return one, two
+    at = next((i for i, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
+    start = max(0, at - before)
+
+    def cut(text: str) -> str:
+        part = text[start : start + width]
+        return ("..." if start else "") + part + ("..." if start + width < len(text) else "")
+
+    return cut(one), cut(two)
 
 
 def _plan(runner: LocalRunner | HarborRunner) -> Plan:
@@ -328,16 +402,17 @@ def _hints(item: InputResult, passed: int) -> list[str]:
     return hints
 
 
-def _first_difference(expected: Shown, got: Shown) -> tuple[str, str]:
-    """The first value that isn't the same."""
+def _first_difference(expected: Shown, got: Shown, short: Callable[[str], str] | None = None) -> tuple[str, str]:
+    """The first value that isn't the same, shortened by ``short`` (by default, to one short line)."""
+    short = short or _short
     one, two = expected.output.split("\n"), got.output.split("\n")
     at = next((i for i, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
     if got.exit_code and at >= len(two) - 1:
         wanted = one[at] if at < len(one) and one[at] else "no error"
         if two[-1] == "raises AssertionError":
             return "passes the test's own check", "fails it"
-        return _short(wanted), _short(two[-1])
-    return tuple(_short(side[at]) if at < len(side) else "nothing" for side in (one, two))
+        return short(wanted), short(two[-1])
+    return tuple(short(side[at]) if at < len(side) else "nothing" for side in (one, two))
 
 
 def _short(text: str) -> str:

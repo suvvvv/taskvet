@@ -370,16 +370,25 @@ class HarborRunner:
 
     @contextmanager
     def workplace(
-        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int, with_tests: bool = False
+        self,
+        variant: Variant,
+        answer: Answer | None,
+        inputs: list[Input],
+        run_index: int,
+        with_tests: bool = False,
+        mutant: Mutant | None = None,
     ) -> Iterator[Callable[[Input], Shown]]:
-        """A fresh agent's container, solved or with an answer in it, to use inputs on."""
+        """A fresh agent's container, solved (with ``mutant`` planted, if given) or with an answer in it,
+        to use inputs on."""
         task, seed = self.task, _seed(run_index)
         with self._start_agent() as agent:
             agent.set_network(task.solve_online)
             if variant is Variant.REFERENCE:
-                solved = self._solve(agent, seed)
+                solved = self._solve(agent, seed, mutant)
                 if solved.exit_code != 0:
                     raise TaskError(f"{task.name}: solve.sh failed:\n{solved.output.strip()[-1000:]}")
+                if mutant and not mutant.file.origin:
+                    agent.write(mutant.path, mutant.source)
             if answer:
                 answer.put_in(agent, task.solve_user)
             if with_tests:

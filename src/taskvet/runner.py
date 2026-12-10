@@ -129,13 +129,22 @@ def mutant_limit(seconds: float) -> float:
 
 
 def build_workspace(
-    task: Task, variant: Variant, into: Path, answer: Answer | None = None, with_tests: bool = True
+    task: Task,
+    variant: Variant,
+    into: Path,
+    answer: Answer | None = None,
+    with_tests: bool = True,
+    overrides: dict[str, str] | None = None,
 ) -> Path:
-    """Copy the repo, the solution (for the reference) or an answer, and the hidden tests into a fresh directory."""
+    """Copy the repo, the solution (for the reference) or an answer, and the hidden tests into a fresh directory.
+
+    ``overrides`` replaces files of the solution (path relative to the workspace -> new content)."""
     workspace = into / variant.value
     shutil.copytree(task.repo_dir, workspace)
     if variant is Variant.REFERENCE:
         shutil.copytree(task.solution_dir, workspace, dirs_exist_ok=True)
+    for path, text in (overrides or {}).items():
+        (workspace / path).write_text(text)
     if answer:
         answer.copy_to(workspace)
     if with_tests:
@@ -254,11 +263,18 @@ class LocalRunner:
 
     @contextmanager
     def workplace(
-        self, variant: Variant, answer: Answer | None, inputs: list[Input], run_index: int, with_tests: bool = False
+        self,
+        variant: Variant,
+        answer: Answer | None,
+        inputs: list[Input],
+        run_index: int,
+        with_tests: bool = False,
+        mutant: Mutant | None = None,
     ) -> Iterator[Callable[[Input], Shown]]:
-        """A fresh copy of the code to use inputs on."""
+        """A fresh copy of the code to use inputs on (with ``mutant`` planted in the reference, if given)."""
         with tempfile.TemporaryDirectory(prefix="taskvet-") as tmp:
-            workspace = build_workspace(self.task, variant, Path(tmp).resolve(), answer, with_tests)
+            overrides = {mutant.path: mutant.source} if mutant else None
+            workspace = build_workspace(self.task, variant, Path(tmp).resolve(), answer, with_tests, overrides)
             env = {**os.environ, **dict(self.task.env), "PYTHONHASHSEED": str(run_index), "PYTHONDONTWRITEBYTECODE": "1"}
 
             def use(item: Input) -> Shown:
