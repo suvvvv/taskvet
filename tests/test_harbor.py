@@ -1,6 +1,7 @@
 """Harbor tasks: loading them, and running them in Docker (skipped where Docker isn't running)."""
 
 import io
+import re
 import shutil
 import subprocess
 import tarfile
@@ -13,6 +14,12 @@ from taskvet.cli import load_task, main
 from taskvet.docker import sanitize
 from taskvet.harbor import HarborTask, _ctrf, _reward
 from taskvet.task import TaskError
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
+
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "harbor-weak-boundary-test"
 IMAGE = "python:3.12-slim"
@@ -153,7 +160,7 @@ def test_example_with_a_separate_verifier():
     result = checks(EXAMPLE, runs=2)
     assert {name for name, c in result.items() if c.status is not Status.PASS} == {MUTANTS}
     assert result[REFERENCE].summary == "3 tests pass with the reference solution"
-    survivors = [d for d in result[MUTANTS].details if d.startswith("not caught")]
+    survivors = _plain([d for d in result[MUTANTS].details if d.startswith("not caught")])
     assert survivors == [
         "not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`",
     ]

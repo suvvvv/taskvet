@@ -1,6 +1,7 @@
 """Leaving out one part of the reference solution."""
 
 import ast
+import re
 import shutil
 
 import pytest
@@ -12,6 +13,11 @@ from taskvet.task import Task
 
 from test_examples import EXAMPLES
 from test_harbor import EXAMPLE, load_task, needs_docker
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
 
 
 def parts(before, after, instructions=None, path="m.py"):
@@ -111,7 +117,7 @@ def test_an_untested_part_is_reported():
     needed, bugs = report.checks[-2:]
     assert needed.status is Status.WARN
     assert needed.summary == "the tests fail without 1 of 2 part(s)"
-    assert needed.details[:3] == [
+    assert _plain(needed.details[:3]) == [
         "can be left out: users.py:11",
         "    - self.names[user_id] = name",
         "    + self.names[user_id] = name.strip()",
@@ -137,7 +143,7 @@ def test_parts_are_left_out_in_containers(tmp_path, solve):
     (root / "solution" / "solve.sh").write_text(f"#!/bin/bash\nset -e\n{solve}\n")
     needed = vet(load_task(str(root)), runs=1).checks[-2]
     assert (needed.status, needed.summary) == (Status.WARN, "the tests fail without 1 of 2 part(s)")
-    assert needed.details[:3] == [
+    assert _plain(needed.details[:3]) == [
         "can be left out: /app/shop/shipping.py:7",
         "    - return name",
         "    + return name.strip()",

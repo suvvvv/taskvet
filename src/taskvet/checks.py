@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 from collections import Counter
@@ -239,8 +240,37 @@ def check_time(task: Task | HarborTask, reference: list[RunResult]) -> CheckResu
     return CheckResult(name, Status.PASS, summary)
 
 
+CHECKED_FILE = "taskvet-checked.txt"
+
+
+def read_checked(root: Path) -> set[str]:
+    """The ids in the task's taskvet-checked.txt: the first word of each line; # starts a comment."""
+    try:
+        text = (root / CHECKED_FILE).read_text(errors="replace")
+    except OSError:
+        return set()
+    return {words[0].lower() for line in text.splitlines() if (words := line.split("#", 1)[0].split())}
+
+
+def _id(*fields: str) -> str:
+    return hashlib.sha256("\0".join(fields).encode()).hexdigest()[:8]
+
+
+def _line_id(mutant: Mutant) -> str:
+    """Names a line of code by its file and text, not its number: it stays the same when lines move,
+    and changes when the line does. The same text on several lines is told apart by how often it came before."""
+    lines = [line.strip() for line in mutant.file.after.splitlines()]
+    code = lines[mutant.line - 1]
+    return _id("bug", mutant.path, code, str(lines[: mutant.line - 1].count(code)))
+
+
+def part_id(part: Mutant) -> str:
+    return _id("part", part.path, *part.removed, "+", *part.added)
+
+
 def _by_line(survivors: list[Mutant]) -> list[str]:
-    """The bugs the tests missed, one entry per line of code, followed by the code itself."""
+    """The bugs the tests missed, one entry per line of code (with the id to mark it as checked),
+    followed by the code itself."""
     lines: dict[tuple[str, int], list[Mutant]] = {}
     for mutant in survivors:
         lines.setdefault((mutant.path, mutant.line), []).append(mutant)
@@ -249,8 +279,21 @@ def _by_line(survivors: list[Mutant]) -> list[str]:
         bugs = Counter(m.description for m in group)
         listed = ", ".join(bug if times == 1 else f"{bug} ({times} places)" for bug, times in bugs.items())
         code = group[0].file.after.splitlines()[number - 1].strip()
-        details += [f"not caught: {path}:{number}: {listed}", f"    {_shorten(_printable(code))}"]
+        details += [f"not caught: {path}:{number}: {listed}  [{_line_id(group[0])}]", f"    {_shorten(_printable(code))}"]
     return details
+
+
+def _unchecked(survivors: list[Mutant], checked: set[str], id_of: Callable[[Mutant], str]) -> tuple[list[Mutant], int]:
+    """The survivors nobody has marked as checked, and how many were."""
+    left = [m for m in survivors if id_of(m) not in checked]
+    return left, len(survivors) - len(left)
+
+
+def _checked_note(count: int, what: str) -> list[str]:
+    return [f"{count} {what} marked as checked in {CHECKED_FILE}"] if count else []
+
+
+_HOW_TO_CHECK = f"to stop seeing one you've checked, add its [id] as a line in {CHECKED_FILE} in the task's folder"
 
 
 def _run_mutants(
@@ -355,19 +398,27 @@ def check_wrong_solutions(
     )
     split = sum(p.file not in failed for p in parts)
     pairs = list(zip(tried, results))
+    checked = read_checked(runner.task.root)
     return [
-        _check_parts(needed, parts, _outcome(pairs[:split]), notes),
-        _check_bugs(caught, bugs, _outcome(pairs[split:]), notes),
+        _check_parts(needed, parts, _outcome(pairs[:split]), notes, checked),
+        _check_bugs(caught, bugs, _outcome(pairs[split:]), notes, checked),
     ]
 
 
-def _check_parts(name: str, parts: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
+def _check_parts(
+    name: str, parts: list[Mutant], outcome: _Outcome, notes: list[str], checked: set[str] = frozenset()
+) -> CheckResult:
     if not parts:
         return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python or Go file")
-    details = [_shorten(_printable(line)) for part in outcome.survivors for line in describe(part)]
-    if outcome.survivors:
+    survivors, marked = _unchecked(outcome.survivors, checked, part_id)
+    details = []
+    for part in survivors:
+        where, *code = describe(part)
+        details += [_shorten(_printable(f"{where}  [{part_id(part)}]")), *(_shorten(_printable(line)) for line in code)]
+    if survivors:
         details.append("an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up")
-    details += notes
+        details.append(_HOW_TO_CHECK)
+    details += _checked_note(marked, "part(s)") + notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more part(s) made solve.sh fail when left out, so they are not counted")
     if outcome.uncompiled:
@@ -375,25 +426,33 @@ def _check_parts(name: str, parts: list[Mutant], outcome: _Outcome, notes: list[
     if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no part could be left out", details)
     summary = f"the tests fail without {outcome.caught} of {outcome.total} part(s)"
-    return CheckResult(name, Status.WARN if outcome.survivors else Status.PASS, summary, details)
+    if marked:
+        summary += f", {marked} marked as checked"
+    return CheckResult(name, Status.WARN if survivors else Status.PASS, summary, details)
 
 
-def _check_bugs(name: str, bugs: list[Mutant], outcome: _Outcome, notes: list[str]) -> CheckResult:
+def _check_bugs(
+    name: str, bugs: list[Mutant], outcome: _Outcome, notes: list[str], checked: set[str] = frozenset()
+) -> CheckResult:
     if not bugs:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate (bugs are planted only in Python so far)")
-    details = _by_line(outcome.survivors) + notes
+    survivors, marked = _unchecked(outcome.survivors, checked, _line_id)
+    details = _by_line(survivors) + _checked_note(marked, "planted bug(s)") + notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
     if outcome.total == 0:
         return CheckResult(name, Status.SKIP, "no planted bug could be tested", details)
     summary = f"{outcome.caught} of {outcome.total} planted bugs caught"
+    if marked:
+        summary += f", {marked} marked as checked"
+    if not survivors:
+        return CheckResult(name, Status.PASS, summary, details)
     if outcome.caught == 0:
-        if any(m.file.path.startswith("/") and m.file.origin is None for m in outcome.survivors):
+        if any(m.file.path.startswith("/") and m.file.origin is None for m in survivors):
             # Planted after solve.sh ran, so output it had already made from the code is still correct
             details.append("the tests may only check output that solve.sh had already made")
             return CheckResult(name, Status.WARN, summary, details)
         return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
-    if outcome.survivors:
-        details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
-        return CheckResult(name, Status.WARN, summary, details)
-    return CheckResult(name, Status.PASS, summary, details)
+    details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
+    details.append(_HOW_TO_CHECK)
+    return CheckResult(name, Status.WARN, summary, details)

@@ -21,7 +21,7 @@ Here is part of the report for a task that says a score of 50 or more passes, bu
 
 ```
   ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
-           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`
+           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
                if score >= 50:
 ```
 
@@ -76,10 +76,11 @@ A wrong answer is often half of the right one. In [`examples/unfinished-fix`](ht
 $ taskvet check examples/unfinished-fix
 ...
   ! WARN  Tests need every part of the solution: the tests fail without 1 of 2 part(s)
-           can be left out: users.py:11
+           can be left out: users.py:11  [31308538]
                - self.names[user_id] = name
                + self.names[user_id] = name.strip()
            an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up
+           to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 ```
 
 A part is a block of lines that the solution changes in an existing Python file. Blocks that aren't valid Python on their own are left out together. Changes to comments, docstrings, type hints, assertions and imports don't count.
@@ -90,11 +91,12 @@ Go files have parts too (in Harbor tasks). Comments, spacing, imports and the te
 $ taskvet check examples/harbor-go-unfinished-fix
 ...
   ! WARN  Tests need every part of the solution: the tests fail without 1 of 2 part(s)
-           can be left out: /app/shop.go:12-14
+           can be left out: /app/shop.go:12-14  [e7abfcf1]
                + if member {
                +  price /= 2
                + }
            an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up
+           to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
            1 more part(s) don't compile when left out, so they are not counted
 ```
 
@@ -116,9 +118,10 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught
-           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`
+           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
                if score >= 50:
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+           to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 
 0 failed, 1 warning(s)
 ```
@@ -128,6 +131,17 @@ Before changing a file, taskvet checks that the tests still pass when the file i
 To keep the list worth reading, taskvet doesn't plant bugs that tests shouldn't have to notice: changes to the solution's own assertions, `return False` becoming `return None`, the text of an error or log line that `instruction.md` doesn't mention, and default values of a private function when every call in the file passes its own. Some survivors are still harmless, so compare each one with the instructions.
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
+
+### Marking a warning as checked
+
+Some warnings are harmless: the change can't affect anything the instructions ask for. To stop seeing one each time you run taskvet, put its id (the `[a7e3b466]` after the line number) in a file named `taskvet-checked.txt` in the task's folder, one per line. Anything after the id, and lines starting with `#`, are ignored, so you can say why:
+
+```
+# taskvet-checked.txt
+a7e3b466  grading.py:3, checked 11 Dec: <why it is harmless>
+```
+
+The check then passes and says how many warnings were marked as checked. The id comes from the file and the text of the code, not its line number: moving the line keeps it checked, and changing it makes the warning show again.
 
 ## Find answers that passed but are wrong
 
@@ -218,9 +232,10 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught
-           not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`
+           not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`  [af0c583f]
                if total >= 100:
            each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+           to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
 
 0 failed, 1 warning(s)
 ```

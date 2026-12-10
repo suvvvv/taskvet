@@ -1,5 +1,7 @@
 """End-to-end checks against the example tasks in examples/."""
 
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,12 @@ import pytest
 from taskvet.checks import Status, vet
 from taskvet.cli import main
 from taskvet.task import Task, TaskError
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
+
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
@@ -57,8 +65,29 @@ def test_untested_boundary_is_reported_by_the_mutation_check():
     mutation = report.checks[-1]
     assert mutation.status is Status.WARN
     assert "4 of 6 planted bugs caught" in mutation.summary
-    assert "not caught: grading.py:3: `>=` -> `>`, `50` -> `51`" in mutation.details
+    assert "not caught: grading.py:3: `>=` -> `>`, `50` -> `51`" in _plain(mutation.details)
     assert report.ok  # a warning doesn't fail the task
+
+
+def test_a_warning_marked_as_checked_stays_quiet_until_its_code_changes(tmp_path):
+    task = tmp_path / "task"
+    shutil.copytree(EXAMPLES / "weak-boundary-test", task)
+    first = vet(Task.load(task), runs=1).checks[-1]
+    ids = [m.group(1) for m in map(re.compile(r"not caught: .*  \[([0-9a-f]{8})\]$").match, first.details) if m]
+    assert first.status is Status.WARN and ids
+
+    (task / "taskvet-checked.txt").write_text(f"# harmless, checked by hand\n{ids[0].upper()}  grading.py:3\n" + "".join(f"{i}\n" for i in ids[1:]))
+    quiet = vet(Task.load(task), runs=1).checks[-1]
+    assert quiet.status is Status.PASS
+    assert quiet.summary == "4 of 6 planted bugs caught, 2 marked as checked"
+    assert not any(d.startswith("not caught") for d in quiet.details)
+    assert any("marked as checked in taskvet-checked.txt" in d for d in quiet.details)
+
+    solution = next((task / "solution").rglob("grading.py"))
+    solution.write_text(solution.read_text().replace(">= 50", ">=  50"))  # same logic, but the line changed
+    again = vet(Task.load(task), runs=1).checks[-1]
+    assert again.status is Status.WARN
+    assert any(d.startswith("not caught: grading.py:3") for d in again.details)
 
 
 def test_mutants_can_be_turned_off():

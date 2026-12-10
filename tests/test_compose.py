@@ -1,6 +1,7 @@
 """Harbor tasks with several containers: what their compose file may do, and running them."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,12 @@ from taskvet import compose
 from taskvet.checks import Status
 from taskvet.cli import main
 from taskvet.task import TaskError
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
+
 
 ROOT = compose._READER_ROOT
 
@@ -320,4 +327,4 @@ def test_services_that_do_not_start_and_refused_files_are_explained(tmp_path, ca
 def test_example_with_a_database():
     result = checks(EXAMPLE.parent / "harbor-postgres")
     assert result[REFERENCE].status is result[BASELINE].status is Status.PASS
-    assert "not caught: /app/bank/transfers.py:4: `>` -> `>=`" in result[MUTANTS].details
+    assert "not caught: /app/bank/transfers.py:4: `>` -> `>=`" in _plain(result[MUTANTS].details)

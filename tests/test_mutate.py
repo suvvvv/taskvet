@@ -1,7 +1,14 @@
+import re
+
 import pytest
 
 from taskvet.checks import _by_line
 from taskvet.mutate import Source, mutants_of
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
 
 
 def descriptions(before, after, instructions=None):
@@ -113,7 +120,7 @@ def test_planting_skips_the_same_places_as_counting():
 def test_missed_bugs_are_listed_by_line_with_the_code():
     after = "STEPS = [(0, 1), (1, 0)]\nok = a < b  # \x1b[2J\n"
     missed = [m for m in mutants_of([Source("m.py", None, after)], 100) if m.description != "`0` -> `1`"]
-    assert _by_line(missed) == [
+    assert _plain(_by_line(missed)) == [
         "not caught: m.py:1: `1` -> `2` (2 places)",
         "    STEPS = [(0, 1), (1, 0)]",
         "not caught: m.py:2: `<` -> `<=`",

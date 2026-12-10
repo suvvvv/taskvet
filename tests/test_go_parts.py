@@ -1,5 +1,6 @@
 """Leaving out one part of a Go solution."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -11,6 +12,12 @@ from taskvet.mutate import Source, control, mutants_of
 from taskvet.parts import describe, parts_of
 
 from test_harbor import load_task, needs_docker
+
+
+def _plain(lines):
+    """Details without the [id] used to mark a warning as checked."""
+    return [re.sub(r"  \[[0-9a-f]{8}\]$", "", line) for line in lines]
+
 
 BEFORE = """package shop
 
@@ -138,7 +145,7 @@ def test_go_parts_are_left_out_in_containers():
     report = vet(load_task(str(GO_EXAMPLE)), runs=1)
     needed, bugs = report.checks[-2], report.checks[-1]
     assert (needed.status, needed.summary) == (Status.WARN, "the tests fail without 1 of 2 part(s)")
-    assert needed.details[:4] == ["can be left out: /app/shop.go:12-14", "    + if member {", "    +  price /= 2", "    + }"]
+    assert _plain(needed.details[:4]) == ["can be left out: /app/shop.go:12-14", "    + if member {", "    +  price /= 2", "    + }"]
     assert "1 more part(s) don't compile when left out, so they are not counted" in needed.details
     assert bugs.status is Status.SKIP
 
