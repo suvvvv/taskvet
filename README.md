@@ -84,7 +84,7 @@ $ taskvet check examples/unfinished-fix
 
 A part is a block of lines that the solution changes in an existing Python file. Blocks that aren't valid Python on their own are left out together. Changes to comments, docstrings, type hints, assertions and imports don't count.
 
-Go files have parts too (in Harbor tasks). Comments, spacing and imports don't count, and a part that stops the code from compiling when it's left out isn't counted either, because no agent would hand that in. If `gofmt` is installed, it decides what is still valid Go; you don't need Go otherwise. Planted bugs are Python only for now. [`examples/harbor-go-unfinished-fix`](https://github.com/suvvvv/taskvet/tree/main/examples/harbor-go-unfinished-fix) is a Go task whose tests never check the member discount:
+Go files have parts too (in Harbor tasks). Comments, spacing, imports and the text of error and log messages that the instructions don't mention don't count, and a part that stops the code from compiling when it's left out isn't counted either, because no agent would hand that in. If `gofmt` is installed, it decides what is still valid Go; you don't need Go otherwise. Planted bugs are Python only for now. [`examples/harbor-go-unfinished-fix`](https://github.com/suvvvv/taskvet/tree/main/examples/harbor-go-unfinished-fix) is a Go task whose tests never check the member discount:
 
 ```
 $ taskvet check examples/harbor-go-unfinished-fix

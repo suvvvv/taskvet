@@ -65,9 +65,38 @@ def valid(source: str) -> bool:
     return tokens is not None and _balanced(tokens) and "package" in tokens
 
 
-def essence(source: str) -> str:
-    """The code with what tests shouldn't have to notice taken out: comments, spacing and imports."""
-    tokens = _tokens(source) or []
+# Calls whose text is a message for people: errors, logs, panics and writes to stderr
+_MESSAGES = re.compile(r"^(fmt\.Errorf|errors\.New|panic|log\.\w+|\w+\.(Debug|Info|Warn|Warning|Error)f?)$")
+_STDERR_WRITES = re.compile(r"^fmt\.Fprint(f|ln)?$")
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _blank_messages(tokens: list[str], instructions: str | None) -> list[str]:
+    """The text of messages that the instructions don't mention, replaced by "". Without instructions, none is."""
+    if instructions is None:
+        return tokens
+    mentioned = _one_line(instructions)
+    out, stack = [], []  # stack: for each open "(", whether it is a message call
+    for n, token in enumerate(tokens):
+        if token == "(":
+            name = tokens[n - 1] if n else ""
+            stderr = _STDERR_WRITES.match(name) and tokens[n + 1 : n + 2] == ["os.Stderr"]
+            stack.append(bool(_MESSAGES.match(name) or stderr))
+        elif token == ")" and stack:
+            stack.pop()
+        elif stack and stack[-1] and token[:1] in "\"`" and _one_line(token[1:-1]) not in mentioned:
+            token = '""'
+        out.append(token)
+    return out
+
+
+def essence(source: str, instructions: str | None = None) -> str:
+    """The code with what tests shouldn't have to notice taken out: comments, spacing, imports, and the text
+    of error and log messages that the instructions don't mention."""
+    tokens = _blank_messages(_tokens(source) or [], instructions)
     kept, i = [], 0
     while i < len(tokens):
         if tokens[i] == "import":

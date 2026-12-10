@@ -141,3 +141,17 @@ def test_go_parts_are_left_out_in_containers():
     assert needed.details[:4] == ["can be left out: /app/shop.go:12-14", "    + if member {", "    +  price /= 2", "    + }"]
     assert "1 more part(s) don't compile when left out, so they are not counted" in needed.details
     assert bugs.status is Status.SKIP
+
+
+def test_message_text_that_the_instructions_do_not_mention_is_not_a_part():
+    before = 'package a\n\nimport "fmt"\n\nfunc F() error {\n\treturn fmt.Errorf("bad input")\n}\n'
+    after = before.replace("bad input", "invalid input")
+    assert parts_of([Source("a.go", before, after)], 100, "Fix F.") == []
+    assert len(parts_of([Source("a.go", before, after)], 100, 'F should say "invalid input".')) == 1
+    assert len(parts_of([Source("a.go", before, after)], 100)) == 1  # without instructions nothing is assumed
+
+
+def test_only_messages_lose_their_text():
+    code = 'package a\nvar x = f("a")\nvar y = fmt.Errorf("b %d", g("c"))\nfunc h() { fmt.Fprintln(os.Stderr, "d"); fmt.Println("e") }\n'
+    text = golang.essence(code, "")
+    assert '"a"' in text and '"b %d"' not in text and '"c"' in text and '"d"' not in text and '"e"' in text

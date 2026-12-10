@@ -12,8 +12,9 @@ hints, assertions, imports (except in ``__init__.py``, where they decide what th
 package offers), and the text of errors and log lines that the instructions
 don't mention.
 
-Go files are split the same way. Only comments, spacing and imports are skipped
-there, and a part that doesn't compile when left out isn't counted.
+Go files are split the same way. Comments, spacing, imports and the text of
+error and log messages are skipped there, and a part that doesn't compile when
+left out isn't counted.
 """
 
 from __future__ import annotations
@@ -112,7 +113,7 @@ def _valid(path: str, source: str) -> bool:
 
 
 def _the_essence(path: str, source: str, instructions: str | None) -> str:
-    return golang.essence(source) if is_go(path) else _essence(path, source, instructions)
+    return golang.essence(source, instructions) if is_go(path) else _essence(path, source, instructions)
 
 
 def _parts(file: Source, instructions: str | None) -> list[Part]:
