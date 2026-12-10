@@ -253,3 +253,13 @@ def test_health_check_waits_for_the_environment(tmp_path):
     make_task(tmp_path / "bad", "true", "true", config % "echo not yet; exit 1")
     with pytest.raises(TaskError, match="health check failed(.|\n)*not yet"):
         checks(tmp_path / "bad")
+
+
+def test_a_test_named_test_command_does_not_make_it_a_taskvet_task(tmp_path):
+    from taskvet.cli import load_task
+
+    root = tmp_path / "task"
+    shutil.copytree(EXAMPLE, root)
+    config = root / "task.toml"
+    config.write_text(config.read_text() + '\n[metadata]\nfail_to_pass = ["tests/test_testing.py::test_command_returns_value"]\n')
+    assert isinstance(load_task(str(root)), HarborTask)

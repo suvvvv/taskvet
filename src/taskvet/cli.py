@@ -8,6 +8,7 @@ import re
 import signal
 import sys
 import threading
+import tomllib
 from pathlib import Path, PurePosixPath
 
 from . import __version__
@@ -29,9 +30,17 @@ def load_task(path: str, allowed_env: tuple[str, ...] = (), repo: str | None = N
         raise TaskError(f"{root}: --repo is only for tasks with task.json, gold.patch and test.patch")
     config = root / "task.toml"
     harbor_files = (root / "tests" / "test.sh").is_file() or (root / "steps").is_dir()
-    if harbor_files and config.is_file() and "test_command" not in config.read_text():
+    if harbor_files and config.is_file() and not _has_test_command(config):
         return HarborTask.load(root, allowed_env)
     return Task.load(root)
+
+
+def _has_test_command(config: Path) -> bool:
+    """Whether task.toml sets taskvet's own top-level test_command (the words alone, say in a test name, don't count)."""
+    try:
+        return "test_command" in tomllib.loads(config.read_text())
+    except tomllib.TOMLDecodeError:
+        return False  # the loader for the format the other files suggest reports the error
 
 
 SYMBOLS = {Status.PASS: "✓", Status.WARN: "!", Status.FAIL: "✗", Status.SKIP: "-"}
