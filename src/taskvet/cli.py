@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import signal
 import sys
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__
 from .answers import load_answers
@@ -54,6 +55,38 @@ def format_report(report: Report) -> str:
     return "\n".join(lines)
 
 
+def one_line(report: Report) -> str:
+    """The task's name, its verdict and where the problems are, e.g.
+    ``click-3484  1 warning: core.py:2662 can be left out``."""
+    return f"{report.task.name}  {_verdict(report)}"
+
+
+def _verdict(report: Report) -> str:
+    problems = [c for c in report.checks if c.status is Status.FAIL] + [c for c in report.checks if c.status is Status.WARN]
+    if not problems:
+        return "ok"
+    fails = sum(c.status is Status.FAIL for c in problems)
+    warns = len(problems) - fails
+    counts = [f"{n} {word}" for n, word in ((fails, "failed"), (warns, "warning" if warns == 1 else "warnings")) if n]
+    return f"{', '.join(counts)}: {'; '.join(_finding(c) for c in problems)}"
+
+
+_LEFT_OUT = re.compile(r"can be left out: (\S+?):(\d+(?:-\d+)?)\b")
+_NOT_CAUGHT = re.compile(r"not caught: (\S+?):(\d+):")
+
+
+def _finding(check) -> str:
+    """The first place a check points to, in a few words, or its summary."""
+    for pattern, words in ((_LEFT_OUT, "can be left out"), (_NOT_CAUGHT, "bug not caught")):
+        found = [m for m in map(pattern.match, check.details) if m]
+        if found:
+            path, line = found[0].groups()
+            more = f" (+{len(found) - 1} more)" if len(found) > 1 else ""
+            return f"{PurePosixPath(path).name}:{line} {words}{more}"
+    summary = check.summary if len(check.summary) <= 70 else check.summary[:67] + "..."
+    return f"{check.name.lower()}: {summary}"
+
+
 def report_to_dict(report: Report) -> dict:
     return {
         "task": report.task.name,
@@ -70,8 +103,8 @@ def markdown_report(report: Report) -> str:
     """A short report for one task, to keep next to it or paste into an issue."""
     fails = [c for c in report.checks if c.status is Status.FAIL]
     warns = [c for c in report.checks if c.status is Status.WARN]
-    verdict = "All checks passed" if not (fails or warns) else f"{len(fails)} failed, {len(warns)} warning(s)"
-    lines = [f"# taskvet: {report.task.name}", "", f"**{verdict}** (taskvet {__version__}, {report.runs} runs per variant)"]
+    verdict = "All checks passed" if not (fails or warns) else _verdict(report)
+    lines = [f"# taskvet: {report.task.name}", "", f"**{_cell(verdict)}** (taskvet {__version__}, {report.runs} runs per variant)"]
     lines += [f"\n{note}" for note in getattr(report.task, "notes", ())]
     lines += ["", "| | Check | Result |", "|---|---|---|"]
     lines += [f"| {SYMBOLS[c.status]} {c.status.value} | {c.name} | {_cell(c.summary)} |" for c in report.checks]
@@ -118,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument(
         "--jobs", type=int, help="wrong solutions to test at the same time (default: up to 4, depending on the CPUs)"
     )
+    check.add_argument("--short", action="store_true", help="print one line per task: its verdict and where the problems are")
     check.add_argument(
         "--report", metavar="DIR", help="also write a short Markdown report for each task into this folder"
     )
@@ -193,8 +227,12 @@ def _check(args: argparse.Namespace) -> int:
         write_reports(reports, args.report)
     if args.json:
         print(json.dumps([report_to_dict(r) for r in reports], indent=2))
+    elif reports and args.short:
+        print("\n".join(one_line(r) for r in reports))
     elif reports:
         print("\n\n".join(format_report(r) for r in reports))
+        if len(reports) > 1:
+            print("\n" + "\n".join(one_line(r) for r in reports))
     if invalid:
         return 2
     return 0 if all(r.ok for r in reports) else 1

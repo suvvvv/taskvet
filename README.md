@@ -251,10 +251,11 @@ bench/
 
 ```bash
 taskvet check bench/tasks/* --report reports/        # finds bench/repo by itself
+taskvet check bench/tasks/* --short                  # one line per task, e.g. "my-task  1 warning: core.py:2662 can be left out"
 taskvet check my-task --repo ~/src/project           # or say where the clone is
 ```
 
-A run passes when every test in `fail_to_pass` and `pass_to_pass` passes, and only those tests are run. If the project has a `src/` folder, it is put on `PYTHONPATH`. Patches that delete files aren't supported yet.
+A run passes when every test in `fail_to_pass` and `pass_to_pass` passes, and only those tests are run. The tests run with the Python that runs taskvet, so install taskvet and pytest into the project's environment. If the project has a `src/` folder, it is put on `PYTHONPATH`. Patches that delete files aren't supported yet.
 
 ## taskvet's own task format
 
@@ -293,6 +294,7 @@ taskvet check path/to/task --mutants 50     # try more planted bugs and left-out
 taskvet check path/to/task --jobs 1         # test them one at a time (default: up to 4 at once)
 taskvet check path/to/task --json           # machine-readable report
 taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
+taskvet check tasks/* --short                # one line per task: its verdict and where the problems are
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 
 taskvet compare path/to/task --answers DIR             # which passing answers are different?

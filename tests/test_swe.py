@@ -128,3 +128,42 @@ def test_check_writes_a_short_report_per_task(bench, tmp_path, capsys):
     assert "1 fail_to_pass and 3 pass_to_pass tests" in text
     assert code in (0, 1)
     assert "taskvet: add" in capsys.readouterr().out
+
+
+def test_one_line_per_task_names_where_the_problems_are(bench, capsys):
+    from types import SimpleNamespace
+
+    from taskvet.checks import CheckResult, Report
+    from taskvet.cli import one_line
+
+    task = SimpleNamespace(name="click-3484")
+    parts = CheckResult(
+        "Tests need every part of the solution",
+        Status.WARN,
+        "the tests fail without 2 of 3 part(s)",
+        ["can be left out: src/click/core.py:2662 (code that the solution deletes)", "    - x = 1"],
+    )
+    bugs = CheckResult(
+        "Tests catch small bugs in the solution",
+        Status.FAIL,
+        "0 of 3 planted bugs caught",
+        ["not caught: src/click/testing.py:356: `a` -> `b`", "not caught: src/click/testing.py:368: `c` -> `d`"],
+    )
+    fine = CheckResult("Reference solution passes", Status.PASS, "15 tests pass")
+    assert one_line(Report(task, 1, [fine, parts])) == "click-3484  1 warning: core.py:2662 can be left out"
+    assert one_line(Report(task, 1, [fine, bugs, parts])) == (
+        "click-3484  1 failed, 1 warning: testing.py:356 bug not caught (+1 more); core.py:2662 can be left out"
+    )
+    assert one_line(Report(task, 1, [fine])) == "click-3484  ok"
+
+    assert main(["check", str(bench), "--runs", "1", "--mutants", "3", "--short"]) in (0, 1)
+    assert capsys.readouterr().out.startswith("add  ")
+
+
+def test_a_missing_pytest_is_explained(bench, monkeypatch):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pytest" else real(name, *a))
+    with pytest.raises(TaskError, match="pip install taskvet pytest"):
+        load_task(str(bench))

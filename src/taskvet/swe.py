@@ -19,12 +19,14 @@ A run passes when every test in fail_to_pass and pass_to_pass passes: those are 
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import io
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -46,6 +48,12 @@ def load(root: str | Path, repo: str | Path | None = None, timeout_seconds: floa
     """
     root = Path(root).resolve()
     spec = _spec(root)
+    if importlib.util.find_spec("pytest") is None:
+        raise TaskError(
+            f"pytest isn't installed in the Python that runs taskvet ({sys.executable}). "
+            "The tests run with this Python, so install taskvet and pytest into the project's environment: "
+            "pip install taskvet pytest"
+        )
     clone = _find_clone(root, repo)
     commit = spec["base_commit"]
     tests = [*spec["fail_to_pass"], *spec["pass_to_pass"]]
