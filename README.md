@@ -227,7 +227,7 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
 
 The oracle passes and doing nothing fails, so this task looks fine. But the instruction says orders of 100 *or more* ship free, and no test uses exactly 100.
 
-Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, the lowest one counts.
+Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, the lowest one counts. To choose the one that decides, pass `--metric NAME` (for example `--metric safe_pass` when `reward.json` also has a lower-is-better score like `attack_success`).
 
 taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if there is none, in the Python scripts in `solution/`.
 

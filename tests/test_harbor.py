@@ -108,6 +108,25 @@ def test_reward_files():
         assert bad[0] is None and bad[1]
 
 
+def test_reward_metric_picks_one_of_several():
+    scores = b'{"utility": 1, "attack_success": 0, "safe_pass": 1}'
+    assert _reward(scores, None) == (0.0, None)  # without --metric the lowest counts
+    assert _reward(scores, None, "safe_pass") == (1.0, None)
+    assert _reward(b'{"reward": 0, "safe_pass": 1}', None, "safe_pass") == (1.0, None)
+    missing = _reward(scores, None, "score")
+    assert missing[0] is None and "no metric 'score'" in missing[1] and "safe_pass" in missing[1]
+    assert _reward(None, b"1", "safe_pass") == (1.0, None)  # reward.txt has a single value
+
+
+def test_metric_is_passed_to_harbor_tasks_only(tmp_path):
+    assert load_task(str(make_task(tmp_path / "h", "true", "true")), metric="safe_pass").metric == "safe_pass"
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "task.toml").write_text('test_command = "true"\n')
+    with pytest.raises(TaskError, match="--metric is only for Harbor tasks"):
+        load_task(str(own), metric="safe_pass")
+
+
 def test_missing_or_odd_ctrf_reports_give_no_results():
     assert _ctrf(None) == _ctrf(b"not json") == _ctrf(b"[]") == {}
 

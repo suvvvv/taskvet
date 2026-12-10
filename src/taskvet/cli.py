@@ -20,19 +20,27 @@ from .harbor import HarborTask
 from .task import Task, TaskError
 
 
-def load_task(path: str, allowed_env: tuple[str, ...] = (), repo: str | None = None) -> Task | HarborTask:
+def load_task(
+    path: str, allowed_env: tuple[str, ...] = (), repo: str | None = None, metric: str | None = None
+) -> Task | HarborTask:
     """Load a task in any format. taskvet's own has a test_command; Harbor's has tests/test.sh or steps/;
     the SWE-bench style has task.json, gold.patch and test.patch."""
     root = Path(path).resolve()
+    if metric is not None and not _is_harbor(root):
+        raise TaskError(f"{root}: --metric is only for Harbor tasks, whose test.sh writes reward.json")
     if swe.is_swe_task(root):
         return swe.load(root, repo)
     if repo is not None:
         raise TaskError(f"{root}: --repo is only for tasks with task.json, gold.patch and test.patch")
+    if _is_harbor(root):
+        return HarborTask.load(root, allowed_env, metric)
+    return Task.load(root)
+
+
+def _is_harbor(root: Path) -> bool:
     config = root / "task.toml"
     harbor_files = (root / "tests" / "test.sh").is_file() or (root / "steps").is_dir()
-    if harbor_files and config.is_file() and not _has_test_command(config):
-        return HarborTask.load(root, allowed_env)
-    return Task.load(root)
+    return harbor_files and config.is_file() and not swe.is_swe_task(root) and not _has_test_command(config)
 
 
 def _has_test_command(config: Path) -> bool:
@@ -194,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
             help="git clone with the code, for tasks with task.json, gold.patch and test.patch "
             "(default: a folder named repo next to the task's folder or one level above it)",
         )
+        command.add_argument(
+            "--metric",
+            metavar="NAME",
+            help="for Harbor tasks whose reward.json has several metrics: the one that must be 1 or more for a pass "
+            "(default: reward, or else the lowest metric)",
+        )
     args = parser.parse_args(argv)
 
     if threading.current_thread() is threading.main_thread():
@@ -205,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
 def _compare(args: argparse.Namespace) -> int:
     try:
         answers, inputs = load_answers(args.answers), load_inputs(args.inputs) if args.inputs else None
-        task = load_task(args.task, tuple(args.env), args.repo)
+        task = load_task(args.task, tuple(args.env), args.repo, args.metric)
         result = compare(task, answers, inputs, not args.passed, lambda step: _show(f"{task.name}: {step}"), args.jobs)
     except (TaskError, ValueError) as e:
         _show("")
@@ -223,7 +237,7 @@ def _check(args: argparse.Namespace) -> int:
     reports, invalid = [], False
     for path in args.tasks:
         try:
-            task = load_task(path, tuple(args.env), args.repo)
+            task = load_task(path, tuple(args.env), args.repo, args.metric)
             reports.append(vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs))
         except (TaskError, ValueError) as e:
             _show("")

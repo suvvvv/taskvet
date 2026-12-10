@@ -111,6 +111,7 @@ class HarborTask:
     solve_env: dict[str, str]
     verify_env: dict[str, str]
     notes: tuple[str, ...] = field(default=())
+    metric: str | None = None  # the reward.json metric that decides a pass, if not the usual one
 
     @property
     def environment_dir(self) -> Path:
@@ -125,7 +126,7 @@ class HarborTask:
         return self.root / "tests"
 
     @classmethod
-    def load(cls, root: Path, allowed_env: tuple[str, ...] = ()) -> "HarborTask":
+    def load(cls, root: Path, allowed_env: tuple[str, ...] = (), metric: str | None = None) -> "HarborTask":
         config_path = root / "task.toml"
         try:
             config = tomllib.loads(config_path.read_text())
@@ -233,6 +234,7 @@ class HarborTask:
             solve_env={"DEBIAN_FRONTEND": "noninteractive", **resolve(config.get("solution", {}).get("env", {}))},
             verify_env=resolve(verifier.get("env", {})),
             notes=tuple(notes),
+            metric=metric,
         )
 
 
@@ -506,7 +508,7 @@ class HarborRunner:
             result.reward = 0.0
             return result
         result.reward, result.error = _reward(
-            container.read("/logs/verifier/reward.json"), container.read("/logs/verifier/reward.txt")
+            container.read("/logs/verifier/reward.json"), container.read("/logs/verifier/reward.txt"), task.metric
         )
         result.tests = _ctrf(container.read("/logs/verifier/ctrf.json"))
         return result
@@ -615,15 +617,22 @@ def _decode(data: bytes | None) -> str | None:
         return None
 
 
-def _reward(json_file: bytes | None, text_file: bytes | None) -> tuple[float | None, str | None]:
+def _reward(
+    json_file: bytes | None, text_file: bytes | None, metric: str | None = None
+) -> tuple[float | None, str | None]:
     """The reward and, if there isn't a valid one, what's wrong.
 
-    With several metrics, ``reward`` counts if there is one, otherwise the lowest.
+    With several metrics, ``metric`` counts if it's given, then ``reward`` if there is one,
+    otherwise the lowest.
     """
     try:
         if json_file is not None:
             values = json.loads(json_file)
-            if isinstance(values, dict):
+            if isinstance(values, dict) and metric is not None:
+                if metric not in values:
+                    return None, f"reward.json has no metric {metric!r} (it has: {', '.join(map(str, values)) or 'none'})"
+                values = [values[metric]]
+            elif isinstance(values, dict):
                 values = [values["reward"]] if "reward" in values else list(values.values())
             else:
                 values = [values]
