@@ -24,6 +24,8 @@ from .task import TaskError
 
 FILE = "task.md"
 _NUMERIC = {"timeout_sec", "build_timeout_sec", "cpus", "memory_mb", "storage_mb", "gpus"}
+#: The sections a runner reads; anywhere else they do nothing.
+_SECTIONS = ("verifier", "agent", "sandbox", "environment", "oracle", "solution")
 _NUMBER = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?")
 
 
@@ -61,6 +63,14 @@ def config(root: Path) -> dict:
     if front is None:
         raise TaskError(f"{path} has no settings between --- lines at the top")
     data = parse(front)
+    metadata = data.get("metadata")
+    nested = [key for key in _SECTIONS if isinstance(metadata, dict) and isinstance(metadata.get(key), dict)]
+    if nested:
+        listed = ", ".join(f"{key}:" for key in nested)
+        raise TaskError(
+            f"{path}: {listed} {'is' if len(nested) == 1 else 'are'} indented under metadata:, where BenchFlow keeps "
+            "them as plain data and uses its defaults instead (network included). Move them to the top level."
+        )
     if "sandbox" in data and "environment" in data:
         raise TaskError(f"{path} has both sandbox: and environment:, which are the same section")
     if "oracle" in data and "solution" in data:

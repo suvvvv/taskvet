@@ -100,6 +100,16 @@ def test_settings_taskvet_cant_use_are_reported(tmp_path, change, message):
         load_task(str(tmp_path))
 
 
+def test_settings_indented_under_metadata_are_reported(tmp_path):
+    # As in a SkillsBench task PR: BenchFlow keeps these as metadata and runs the task with its defaults.
+    head, _, rest = SETTINGS.partition("verifier:")
+    settings_part, _, body = ("verifier:" + rest).partition("---")
+    indented = "".join(f"  {line}\n" if line else "\n" for line in settings_part.rstrip("\n").split("\n"))
+    make_task_md(tmp_path, "true", "true", f"{head}{indented}---{body}")
+    with pytest.raises(TaskError, match=r"verifier:, agent:, sandbox:, oracle: are indented under metadata:"):
+        load_task(str(tmp_path))
+
+
 def test_lists_and_nested_settings():
     data = parse("a:\n  b:\n    c: 'it''s'\n  items:\n    - x\n    - 'y'\nlist:\n- 1\nz: ~\n")
     assert data == {"a": {"b": {"c": "it's"}, "items": ["x", "y"]}, "list": ["1"], "z": None}

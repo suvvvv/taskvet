@@ -284,7 +284,7 @@ taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if t
         verifier/      test.sh, run at /verifier
 ```
 
-`sandbox:` (or the older `environment:`) and `oracle:` in task.md are Harbor's `[environment]` and `[solution]`. Only `test-script` verifiers are supported.
+`sandbox:` (or the older `environment:`) and `oracle:` in task.md are Harbor's `[environment]` and `[solution]`. Only `test-script` verifiers are supported. If these sections are indented under `metadata:`, taskvet stops and says so: BenchFlow would keep them as plain metadata and run the task with its defaults, internet access included.
 
 ### Tasks with several containers
 
