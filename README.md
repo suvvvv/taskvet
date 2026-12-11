@@ -52,6 +52,7 @@ taskvet: slugify-flaky (5 runs per variant)
            flaky on reference: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
            flaky on baseline: tests.test_textutil::test_tags_are_listed_in_order (seed 0: failed, seed 1: passed, seed 2: failed, seed 3: passed, seed 4: passed)
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  - SKIP  Files the instruction names are there: no file paths named in an instruction
   - SKIP  Tests need every part of the solution: needs a passing reference solution
   - SKIP  Tests catch small bugs in the solution: needs a passing reference solution
 
@@ -68,6 +69,7 @@ taskvet: slugify-flaky (5 runs per variant)
 | **Tests check the change (fail → pass)** | Lists which tests actually check the task (fail before, pass after) and which only guard against regressions (pass both ways). Fails if no test checks the change. |
 | **Results are stable across runs** | Flaky tests. Each run uses a different `PYTHONHASHSEED`, so tests that depend on set or dict ordering are caught instead of passing by luck. |
 | **Tests run well within the time limit** | Tests close to the limit time out on a slower grading machine. |
+| **Files the instruction names are there** | The instruction points the agent to a file it will never find. taskvet looks for each file path the instruction names (in backticks, such as `logs/ci_failure.log`) in the agent's starting files and in what the reference solution makes. It also warns when such a file is on your machine but git ignores it, so a commit or clone of the task leaves it out. |
 | **Tests need every part of the solution** | Tests that accept an unfinished fix. taskvet leaves out one part of the solution at a time and runs the tests. If they still pass, so would an agent that skipped that part. |
 | **Tests catch small bugs in the solution** | Weak tests. taskvet plants small bugs in the lines the solution changes (`>=` to `>`, `+` to `-`, a constant changed, `return None`) and runs the tests on each. A bug the tests don't notice is a wrong solution an agent could submit and still pass. |
 
@@ -124,6 +126,7 @@ taskvet: grade-weak-boundary-test (3 runs per variant)
            fail -> pass: tests.test_grading::test_low_score_fails
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.1s of a 60s limit
+  - SKIP  Files the instruction names are there: no file paths named in an instruction
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 4 of 6 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
@@ -248,6 +251,7 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
            1 test(s) pass both before and after (regression guards)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
+  ✓ PASS  Files the instruction names are there: all 1 named file(s) are there
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`  [af0c583f]

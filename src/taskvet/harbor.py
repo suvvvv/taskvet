@@ -31,7 +31,8 @@ from pathlib import Path, PurePosixPath
 
 from . import compose, docker
 from .answers import Answer
-from .mutate import Mutant, Source
+from .mutate import Mutant, Source, read_instructions
+from .named import FIND_MISSING, named_paths
 from .runner import FAILED, PASSED, SKIPPED, USE, Input, RunResult, Shown, Variant, mutant_limit
 from .task import TaskError
 from .vary import is_test_file
@@ -282,6 +283,7 @@ class HarborRunner:
         self._solve_seconds = 0.0
         self._sources: list[Source] = []
         self._test_files: dict[str, str] = {}
+        self._missing: list[str] | None = None
         self._running: list[docker.Container] = []
         self._stopped = False
 
@@ -439,7 +441,9 @@ class HarborRunner:
                     agent.write(mutant.path, mutant.source)
                 if mutant is None and not self._solve_seconds:
                     self._solve_seconds = solved.duration
-                    self._sources = self._find_sources(agent)
+                    with self._start_agent() as untouched:
+                        self._sources = self._find_sources(agent, untouched)
+                        self._missing = self._find_missing(agent, untouched)
             if answer:
                 answer.put_in(agent, task.solve_user)
             look = variant is Variant.REFERENCE and mutant is None and not self._test_files
@@ -522,7 +526,25 @@ class HarborRunner:
         result.tests = _ctrf(container.read("/logs/verifier/ctrf.json"))
         return result
 
-    def _find_sources(self, agent: docker.Container) -> list[Source]:
+    def _find_missing(self, agent: docker.Container, untouched: docker.Container) -> list[str]:
+        """The files the instruction names that are neither in the starting container nor made by solve.sh."""
+        paths = named_paths(read_instructions(self.task.root))
+        if not paths:
+            return []
+        before = untouched.exec("sh", "-c", FIND_MISSING, "sh", *paths, timeout=120)
+        if before.timed_out or not before.output.split():
+            return []
+        after = agent.exec("sh", "-c", FIND_MISSING, "sh", *before.output.split(), timeout=120)
+        return [] if after.timed_out else [path for path in paths if path in after.output.split()]
+
+    def named_files(self) -> tuple[list[str], list[str]] | None:
+        """The files the instruction names, and those of them the agent can't find. Known after the first reference
+        run; None if it didn't get that far."""
+        if self._missing is None:
+            return None
+        return named_paths(read_instructions(self.task.root)), self._missing
+
+    def _find_sources(self, agent: docker.Container, untouched: docker.Container) -> list[Source]:
         """The Python and Go code the solution is made of, and how to plant a bug in it.
 
         First choice: Python and Go files solve.sh added or changed. If such a file comes
@@ -542,22 +564,21 @@ class HarborRunner:
                     pass
 
         sources = []
-        with self._start_agent() as untouched:
-            changed = agent.changed_files()
-            for pattern in ("*.py", "*.go"):
-                changed |= {path for path, _ in agent.checksums(pattern) - untouched.checksums(pattern)}
-            for path in sorted(p for p in changed if p.endswith(_CODE)):
-                if any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS):
-                    continue
-                after = _decode(agent.read(path))
-                if not after or not after.strip():
-                    continue
-                origin = next((rel for rel, text in texts.items() if text.count(after.strip()) == 1), None)
-                if origin is None and (_INSTALLED.search(path) or not self._graded(path)):
-                    continue
-                before = _decode(untouched.read(path))
-                if before != after:
-                    sources.append(Source(path, before, after, origin))
+        changed = agent.changed_files()
+        for pattern in ("*.py", "*.go"):
+            changed |= {path for path, _ in agent.checksums(pattern) - untouched.checksums(pattern)}
+        for path in sorted(p for p in changed if p.endswith(_CODE)):
+            if any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS):
+                continue
+            after = _decode(agent.read(path))
+            if not after or not after.strip():
+                continue
+            origin = next((rel for rel, text in texts.items() if text.count(after.strip()) == 1), None)
+            if origin is None and (_INSTALLED.search(path) or not self._graded(path)):
+                continue
+            before = _decode(untouched.read(path))
+            if before != after:
+                sources.append(Source(path, before, after, origin))
         if not sources:
             sources = [Source(f"solution/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
         return sources

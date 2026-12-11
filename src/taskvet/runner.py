@@ -19,7 +19,8 @@ from enum import Enum
 from pathlib import Path
 
 from .answers import Answer
-from .mutate import Mutant, Source, solution_sources
+from .mutate import Mutant, Source, read_instructions, solution_sources
+from .named import missing_locally, named_paths
 from .task import Task
 
 
@@ -299,6 +300,12 @@ class LocalRunner:
 
     def stop(self) -> None:
         pass  # the runs in progress end at their time limit
+
+    def named_files(self) -> tuple[list[str], list[str]]:
+        """The files the instruction names, and those of them that are neither in repo/ nor in solution/."""
+        task = self.task
+        paths = named_paths(read_instructions(task.root, task.instructions_file))
+        return paths, missing_locally(paths, task.repo_dir, task.solution_dir)
 
     def sources(self) -> list[Source]:
         return solution_sources(self.task)

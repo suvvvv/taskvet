@@ -15,6 +15,7 @@ from pathlib import Path
 from .compare import Proof, prove
 from .harbor import HarborRunner, HarborTask
 from .mutate import Mutant, control, mutants_of, read_instructions
+from .named import ignored_by_git
 from .parts import describe, parts_of
 from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
 from .task import Task, TaskError
@@ -85,6 +86,7 @@ def vet(
             check_fail_to_pass(reference[0], baseline[0]),
             check_stable(reference, baseline),
             check_time(task, reference),
+            check_named_files(task, runner.named_files()),
             *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
         ]
     return Report(task, runs, checks)
@@ -241,6 +243,25 @@ def check_time(task: Task | HarborTask, reference: list[RunResult]) -> CheckResu
     if slowest > limit / 2:
         return CheckResult(name, Status.WARN, summary, ["little headroom: a slower grading machine may time out"])
     return CheckResult(name, Status.PASS, summary)
+
+
+def check_named_files(task: Task | HarborTask, named: tuple[list[str], list[str]] | None) -> CheckResult:
+    """Every file the instruction names should be there for the agent, or be made by the reference solution."""
+    name = "Files the instruction names are there"
+    if named is None:
+        return CheckResult(name, Status.SKIP, "the reference solution didn't run, so taskvet couldn't look")
+    paths, missing = named
+    if not paths:
+        return CheckResult(name, Status.SKIP, "no file paths named in an instruction")
+    starting = task.environment_dir if isinstance(task, HarborTask) else task.repo_dir
+    ignored = ignored_by_git(paths, starting)
+    if not missing and not ignored:
+        return CheckResult(name, Status.PASS, f"all {len(paths)} named file(s) are there")
+    details = [f"{path}: not in the agent's starting files, and the reference solution doesn't make it" for path in missing]
+    details += [f"{path}: git ignores it ({rule}), so a commit or clone of this task won't have it" for path, rule in ignored.items()]
+    details.append("check .gitignore and the Dockerfile's COPY lines; a missing file can also mean a typo in the instruction")
+    count = len(set(missing) | set(ignored))
+    return CheckResult(name, Status.WARN, f"{count} of {len(paths)} named file(s) won't be there for the agent", details)
 
 
 CHECKED_FILE = "taskvet-checked.txt"

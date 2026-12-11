@@ -25,7 +25,9 @@ def statuses(name: str, runs: int = 5) -> dict[str, Status]:
 
 
 def test_good_task_passes_every_check():
-    assert set(statuses("good").values()) == {Status.PASS}
+    result = statuses("good")
+    assert result.pop("Files the instruction names are there") is Status.SKIP  # it has no instruction.md
+    assert set(result.values()) == {Status.PASS}
 
 
 def test_tests_that_pass_without_the_fix_are_caught():
