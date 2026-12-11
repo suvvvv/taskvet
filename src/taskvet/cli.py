@@ -15,7 +15,7 @@ from . import __version__
 from .answers import load_answers
 from .checks import DEFAULT_MUTANTS, Report, Status, vet
 from .compare import compare, comparison_to_dict, format_comparison, load_inputs
-from . import swe
+from . import swe, taskmd
 from .harbor import HarborTask
 from .task import Task, TaskError
 
@@ -23,7 +23,8 @@ from .task import Task, TaskError
 def load_task(
     path: str, allowed_env: tuple[str, ...] = (), repo: str | None = None, metric: str | None = None
 ) -> Task | HarborTask:
-    """Load a task in any format. taskvet's own has a test_command; Harbor's has tests/test.sh or steps/;
+    """Load a task in any format. taskvet's own has a test_command; Harbor's has tests/test.sh or steps/
+    (or, laid out by BenchFlow, a task.md and verifier/test.sh);
     the SWE-bench style has task.json, gold.patch and test.patch."""
     root = Path(path).resolve()
     if metric is not None and not _is_harbor(root):
@@ -38,6 +39,8 @@ def load_task(
 
 
 def _is_harbor(root: Path) -> bool:
+    if taskmd.is_task_md(root):
+        return not swe.is_swe_task(root)  # BenchFlow's task.md layout of a Harbor task
     config = root / "task.toml"
     harbor_files = (root / "tests" / "test.sh").is_file() or (root / "steps").is_dir()
     return harbor_files and config.is_file() and not swe.is_swe_task(root) and not _has_test_command(config)

@@ -34,7 +34,7 @@ An agent that wrote `score > 50` would pass this task. taskvet found the input t
 
 A coding task for evaluating or training an AI agent is usually three things: a repo to start from, a reference solution, and hidden tests that decide whether the agent succeeded. When any of these is subtly broken, the task quietly gives wrong scores. An agent that does nothing can get full marks, a correct agent can fail by bad luck, or the agent can simply read the answer.
 
-These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker, with [SWE-bench-style tasks](#swe-bench-style-tasks-without-docker) and with [a simple format of its own](#taskvets-own-task-format).
+These bugs are easy to make and hard to spot by reading the task. taskvet finds them by running the task. It works with [Harbor and Terminal-Bench tasks](#harbor-and-terminal-bench-tasks), which run in Docker (also [BenchFlow's task.md layout](#benchflow-and-skillsbench-tasks), which SkillsBench uses), with [SWE-bench-style tasks](#swe-bench-style-tasks-without-docker) and with [a simple format of its own](#taskvets-own-task-format).
 
 ```
 $ taskvet check examples/flaky --runs 5
@@ -271,6 +271,20 @@ The oracle passes and doing nothing fails, so this task looks fine. But the inst
 Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, the lowest one counts. To choose the one that decides, pass `--metric NAME` (for example `--metric safe_pass` when `reward.json` also has a lower-is-better score like `attack_success`).
 
 taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if there is none, in the Python scripts in `solution/`.
+
+### BenchFlow and SkillsBench tasks
+
+[BenchFlow](https://github.com/benchflow-ai/benchflow)'s task.md layout, which [SkillsBench](https://github.com/benchflow-ai/skillsbench) uses, is a Harbor task arranged differently, and taskvet checks it the same way:
+
+```
+    my-task/
+        task.md        the settings (YAML between --- lines), then the prompt
+        environment/   Dockerfile
+        oracle/        solve.sh, run at /oracle
+        verifier/      test.sh, run at /verifier
+```
+
+`sandbox:` (or the older `environment:`) and `oracle:` in task.md are Harbor's `[environment]` and `[solution]`. Only `test-script` verifiers are supported.
 
 ### Tasks with several containers
 

@@ -17,6 +17,7 @@ import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import taskmd
 from .task import Task
 
 _COMPARE_SWAPS = {
@@ -282,7 +283,10 @@ def mutants_of(sources: list[Source], limit: int, instructions: str | None = Non
 def read_instructions(root: Path, name: str = "instruction.md") -> str | None:
     """What the agent is asked to do, if the task has it in ``name``."""
     path = root / name
-    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return taskmd.prompt(text) if name == taskmd.FILE else text
 
 
 def generate_mutants(task: Task, limit: int) -> list[Mutant]:

@@ -13,6 +13,8 @@ verifier container that only gets the task's artifacts.
 
 An environment with a docker-compose.yaml has more containers, such as a database.
 They are started fresh for every run too. See compose.py.
+
+BenchFlow's task.md format (SkillsBench) is the same thing laid out differently: see taskmd.py.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import compose, docker
+from . import compose, docker, taskmd
 from .answers import Answer
 from .mutate import Mutant, Source, read_instructions
 from .named import FIND_MISSING, named_paths
@@ -44,7 +46,7 @@ _INSTALLED = re.compile(
     r"/(site-packages|dist-packages|node_modules|lib/python3[^/]*|pkg/mod|vendor|\.[^/]+)/|^/(usr|lib|proc|sys|tmp)/"
 )
 _CODE = (".py", ".go")  # the languages whose solutions can have parts left out
-_OWN_FOLDERS = ("/solution", "/tests", "/logs")
+_OWN_FOLDERS = ("/solution", "/tests", "/oracle", "/verifier", "/logs")
 _INPUTS = "/taskvet-inputs"
 
 
@@ -113,6 +115,9 @@ class HarborTask:
     verify_env: dict[str, str]
     notes: tuple[str, ...] = field(default=())
     metric: str | None = None  # the reward.json metric that decides a pass, if not the usual one
+    solution_folder: str = "solution"  # oracle/ in BenchFlow's task.md format
+    tests_folder: str = "tests"  # verifier/ in BenchFlow's task.md format
+    instructions_file: str = "instruction.md"
 
     @property
     def environment_dir(self) -> Path:
@@ -120,19 +125,37 @@ class HarborTask:
 
     @property
     def solution_dir(self) -> Path:
-        return self.root / "solution"
+        return self.root / self.solution_folder
 
     @property
     def tests_dir(self) -> Path:
-        return self.root / "tests"
+        return self.root / self.tests_folder
+
+    @property
+    def solution_mount(self) -> str:
+        """Where solve.sh's folder goes in the container."""
+        return "/oracle" if self.solution_folder == "oracle" else "/solution"
+
+    @property
+    def tests_mount(self) -> str:
+        """Where test.sh's folder goes in the container."""
+        return "/verifier" if self.tests_folder == "verifier" else "/tests"
 
     @classmethod
     def load(cls, root: Path, allowed_env: tuple[str, ...] = (), metric: str | None = None) -> "HarborTask":
-        config_path = root / "task.toml"
-        try:
-            config = tomllib.loads(config_path.read_text())
-        except tomllib.TOMLDecodeError as e:
-            raise TaskError(f"{config_path}: {e}") from e
+        solution_folder, tests_folder, instructions_file = "solution", "tests", "instruction.md"
+        if taskmd.is_task_md(root):
+            config_path = root / taskmd.FILE
+            config = taskmd.config(root)
+            instructions_file = taskmd.FILE
+            solution_folder = "oracle" if (root / "oracle").is_dir() else "solution"
+            tests_folder = "verifier" if (root / "verifier").is_dir() else "tests"
+        else:
+            config_path = root / "task.toml"
+            try:
+                config = tomllib.loads(config_path.read_text())
+            except tomllib.TOMLDecodeError as e:
+                raise TaskError(f"{config_path}: {e}") from e
 
         def unsupported(what: str) -> TaskError:
             return TaskError(f"{root}: {what} not supported yet")
@@ -147,7 +170,7 @@ class HarborTask:
                 raise unsupported("Windows tasks are")
             if settings.get("gpus") or settings.get("tpu"):
                 raise unsupported("GPU and TPU tasks are")
-        for script in ("solution/solve.sh", "tests/test.sh"):
+        for script in (f"{solution_folder}/solve.sh", f"{tests_folder}/test.sh"):
             if not (root / script).is_file():
                 raise TaskError(f"{root} has no {script}")
 
@@ -197,9 +220,9 @@ class HarborTask:
         if mode == "separate":
             settings = environment if own_environment is None else own_environment
             image = (own_environment or {}).get("docker_image")
-            tests_in_image = bool(image) or any((root / "tests" / f).is_file() for f in ("Dockerfile", compose.FILE))
+            tests_in_image = bool(image) or any((root / tests_folder / f).is_file() for f in ("Dockerfile", compose.FILE))
             if tests_in_image:
-                verifier_box = box(settings, image, root / "tests")
+                verifier_box = box(settings, image, root / tests_folder)
             else:
                 verifier_box = box(settings, agent_image, root / "environment")
 
@@ -222,7 +245,7 @@ class HarborTask:
             root=root,
             name=config.get("task", {}).get("name") or root.name,
             timeout_seconds=float(verifier.get("timeout_sec", 600)),
-            solve_timeout=agent.get("timeout_sec"),
+            solve_timeout=config.get("solution", {}).get("timeout_sec") or agent.get("timeout_sec"),
             agent=agent_box,
             verifier=verifier_box,
             tests_in_image=tests_in_image,
@@ -236,6 +259,9 @@ class HarborTask:
             verify_env=resolve(verifier.get("env", {})),
             notes=tuple(notes),
             metric=metric,
+            solution_folder=solution_folder,
+            tests_folder=tests_folder,
+            instructions_file=instructions_file,
         )
 
 
@@ -466,11 +492,11 @@ class HarborRunner:
         """Run solve.sh, with the planted bug if that belongs in one of the files in solution/."""
         task = self.task
         replace = {mutant.file.origin: self._planted(mutant)} if mutant and mutant.file.origin else {}
-        agent.put(docker.tar_folder(task.solution_dir, replace), "/solution")
-        agent.must_exec("chmod", "+x", "/solution/solve.sh")
+        agent.put(docker.tar_folder(task.solution_dir, replace), task.solution_mount)
+        agent.must_exec("chmod", "+x", f"{task.solution_mount}/solve.sh")
         limit = limit or task.solve_timeout
         return agent.exec(
-            "bash", "-c", "/solution/solve.sh",
+            "bash", "-c", f"{task.solution_mount}/solve.sh",
             user=task.solve_user,
             env={**seed, **task.solve_env},
             timeout=None if limit == math.inf else limit,
@@ -508,10 +534,10 @@ class HarborRunner:
         container.set_network(task.verify_online)
         container.must_exec("rm", "-f", "/logs/verifier/reward.txt", "/logs/verifier/reward.json")
         if not task.tests_in_image:
-            container.put(docker.tar_folder(task.tests_dir), "/tests")
-        container.must_exec("chmod", "+x", "/tests/test.sh")
+            container.put(docker.tar_folder(task.tests_dir), task.tests_mount)
+        container.must_exec("chmod", "+x", f"{task.tests_mount}/test.sh")
         done = container.exec(
-            "bash", "-c", "/tests/test.sh",
+            "bash", "-c", f"{task.tests_mount}/test.sh",
             user=task.verify_user,
             env={**seed, **task.verify_env},
             timeout=min(task.timeout_seconds, limit),
@@ -528,7 +554,7 @@ class HarborRunner:
 
     def _find_missing(self, agent: docker.Container, untouched: docker.Container) -> list[str]:
         """The files the instruction names that are neither in the starting container nor made by solve.sh."""
-        paths = named_paths(read_instructions(self.task.root))
+        paths = named_paths(read_instructions(self.task.root, self.task.instructions_file))
         if not paths:
             return []
         before = untouched.exec("sh", "-c", FIND_MISSING, "sh", *paths, timeout=120)
@@ -542,7 +568,7 @@ class HarborRunner:
         run; None if it didn't get that far."""
         if self._missing is None:
             return None
-        return named_paths(read_instructions(self.task.root)), self._missing
+        return named_paths(read_instructions(self.task.root, self.task.instructions_file)), self._missing
 
     def _find_sources(self, agent: docker.Container, untouched: docker.Container) -> list[Source]:
         """The Python and Go code the solution is made of, and how to plant a bug in it.
@@ -580,7 +606,7 @@ class HarborRunner:
             if before != after:
                 sources.append(Source(path, before, after, origin))
         if not sources:
-            sources = [Source(f"solution/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
+            sources = [Source(f"{self.task.solution_folder}/{rel}", None, text, rel) for rel, text in texts.items() if rel.endswith(".py")]
         return sources
 
     def _find_tests(self, container: docker.Container, before: set[str]) -> dict[str, str]:
@@ -593,9 +619,9 @@ class HarborRunner:
                 text = _decode(container.read(path))
                 if text and (path not in before or is_test_file(PurePosixPath(path))):
                     found[path] = text
-        if not any(is_test_file(PurePosixPath(path)) for path in found):  # they are run in /tests
+        if not any(is_test_file(PurePosixPath(path)) for path in found):  # they are run where test.sh is
             for path in sorted(self.task.tests_dir.rglob("*.py")):
-                found["/tests/" + path.relative_to(self.task.tests_dir).as_posix()] = path.read_text(errors="replace")
+                found[f"{self.task.tests_mount}/" + path.relative_to(self.task.tests_dir).as_posix()] = path.read_text(errors="replace")
         return found
 
     def test_files(self) -> dict[str, str]:
