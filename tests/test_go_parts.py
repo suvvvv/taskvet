@@ -150,6 +150,24 @@ def test_go_parts_are_left_out_in_containers():
     assert bugs.status is Status.SKIP
 
 
+@needs_docker
+def test_tests_the_solution_brings_along_are_not_parts(tmp_path):
+    # Tasks mined from fix commits often copy the commit's updated _test.go files in with the fix.
+    from taskvet.checks import Status, vet
+
+    task = tmp_path / "task"
+    shutil.copytree(GO_EXAMPLE, task)
+    more = 'func TestMore(t *testing.T) {\n\tif Label("a") == "" {\n\t\tt.Fatal("empty")\n\t}\n}\n'
+    extra = '\nfunc TestExtra(t *testing.T) {\n\tif Label("b") == "" {\n\t\tt.Fatal("empty")\n\t}\n}\n'
+    (task / "environment" / "app" / "label_test.go").write_text('package shop\n\nimport "testing"\n\n' + more)
+    (task / "solution" / "label_test.go").write_text('package shop\n\nimport "testing"\n\n' + more + extra)
+    solve = task / "solution" / "solve.sh"
+    solve.write_text(solve.read_text() + "cp /solution/label_test.go /app/\n")
+    needed = vet(load_task(str(task)), runs=1).checks[-2]
+    assert (needed.status, needed.summary) == (Status.WARN, "the tests fail without 1 of 2 part(s)")
+    assert not any("_test.go" in line for line in needed.details)
+
+
 def test_message_text_that_the_instructions_do_not_mention_is_not_a_part():
     before = 'package a\n\nimport "fmt"\n\nfunc F() error {\n\treturn fmt.Errorf("bad input")\n}\n'
     after = before.replace("bad input", "invalid input")

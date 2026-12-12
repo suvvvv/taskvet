@@ -596,6 +596,8 @@ class HarborRunner:
         for path in sorted(p for p in changed if p.endswith(_CODE)):
             if any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS):
                 continue
+            if path.endswith("_test.go") or is_test_file(PurePosixPath(path)):
+                continue  # tests the solution brings along are not part of the answer
             after = _decode(agent.read(path))
             if not after or not after.strip():
                 continue
