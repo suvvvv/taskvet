@@ -258,14 +258,15 @@ def make_store_task(root: Path, test: str, config: str = "", host: str = "store"
     )
 
 
-def on_docker() -> list[str]:
+def on_docker() -> list[list[str]]:
     listings = (
         ["images", "-q", "taskvet-*"],
         ["ps", "-aq", "--filter", "label=taskvet"],
         ["network", "ls", "-q", "--filter", "label=taskvet"],
         ["volume", "ls", "-q", "--filter", "label=taskvet"],
     )
-    return [subprocess.run(["docker", *args], capture_output=True, text=True).stdout for args in listings]
+    # Sorted: Docker lists images made in the same second in no fixed order
+    return [sorted(subprocess.run(["docker", *args], capture_output=True, text=True).stdout.split()) for args in listings]
 
 
 @needs_docker

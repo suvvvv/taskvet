@@ -259,7 +259,8 @@ def test_each_phase_gets_the_network_it_asks_for(tmp_path):
 def test_nothing_is_left_behind_and_one_bad_task_does_not_stop_the_rest(tmp_path, capsys):
     def on_docker():  # containers and images that belong to taskvet
         listings = (["images", "-q", "taskvet-*"], ["ps", "-aq", "--filter", "label=taskvet"])
-        return [subprocess.run(["docker", *args], capture_output=True, text=True).stdout for args in listings]
+        # Sorted: Docker lists images made in the same second in no fixed order
+        return [sorted(subprocess.run(["docker", *args], capture_output=True, text=True).stdout.split()) for args in listings]
 
     before = on_docker()
     good = make_task(tmp_path / "good", "touch done", "[ -e done ]")
@@ -289,3 +290,72 @@ def test_a_test_named_test_command_does_not_make_it_a_taskvet_task(tmp_path):
     config = root / "task.toml"
     config.write_text(config.read_text() + '\n[metadata]\nfail_to_pass = ["tests/test_testing.py::test_command_returns_value"]\n')
     assert isinstance(load_task(str(root)), HarborTask)
+
+
+SOLUTION_ONLY = "Tests need only what the agent can make"
+_FIXED_ADD = {"calc.py": "def add(a, b):\n    return a + b\n", "expected.txt": "5\n"}
+_CHECK_ADD = "[ \"$(python -c 'from calc import add; print(add(2, 3))')\" = \"$(cat _fixture/expected.txt)\" ]"
+
+
+@needs_docker
+def test_tests_that_need_files_only_the_solution_has(tmp_path):
+    make_task(
+        tmp_path,
+        "cp /solution/calc.py /app/ && mkdir -p _fixture && cp /solution/expected.txt _fixture/",
+        _CHECK_ADD,
+        solution=_FIXED_ADD,
+        app={"calc.py": "def add(a, b):\n    return a - b\n"},
+    )
+    result = checks(tmp_path, mutants=0)[SOLUTION_ONLY]
+    assert (result.status, result.summary) == (Status.WARN, "the tests fail without 1 file(s) that only the solution has")
+    assert result.details[0] == "only in the solution: /app/_fixture/expected.txt"
+
+
+@needs_docker
+@pytest.mark.parametrize(
+    "test_prefix, instruction, summary",
+    [
+        ("", "Fix `add`. The expected output is in expected.txt.", "the solution brings no files the agent couldn't know about"),
+        ("mkdir -p _fixture && cp /tests/expected.txt _fixture/ && ", "", "the solution brings no files the agent couldn't know about"),
+    ],
+    ids=["named-in-the-instruction", "brought-by-the-tests"],
+)
+def test_files_the_agent_is_told_about_or_the_tests_bring_are_fine(tmp_path, test_prefix, instruction, summary):
+    make_task(
+        tmp_path,
+        "cp /solution/calc.py /app/ && mkdir -p _fixture && cp /solution/expected.txt _fixture/",
+        test_prefix + _CHECK_ADD,
+        solution=_FIXED_ADD,
+        app={"calc.py": "def add(a, b):\n    return a - b\n"},
+    )
+    (tmp_path / "tests" / "expected.txt").write_text("5\n")
+    if instruction:
+        (tmp_path / "instruction.md").write_text(instruction + "\n")
+    result = checks(tmp_path, mutants=0)[SOLUTION_ONLY]
+    assert (result.status, result.summary) == (Status.PASS, summary)
+
+
+@needs_docker
+def test_files_in_a_folder_the_instruction_names_are_the_answer(tmp_path):
+    make_task(
+        tmp_path,
+        "mkdir -p /app/site && cp /solution/index.html /app/site/",
+        "grep -q hello /app/site/index.html",
+        solution={"index.html": "<p>hello</p>\n"},
+    )
+    (tmp_path / "instruction.md").write_text("Build the page in `/app/site/`.\n")
+    result = checks(tmp_path, mutants=0)[SOLUTION_ONLY]
+    assert (result.status, result.summary) == (Status.PASS, "the solution brings no files the agent couldn't know about")
+
+
+@needs_docker
+def test_files_only_the_solution_has_that_the_tests_dont_need(tmp_path):
+    make_task(
+        tmp_path,
+        "cp /solution/calc.py /solution/notes.txt /app/",
+        "python -c 'from calc import add; assert add(2, 3) == 5'",
+        solution={"calc.py": "def add(a, b):\n    return a + b\n", "notes.txt": "why the fix works\n"},
+        app={"calc.py": "def add(a, b):\n    return a - b\n"},
+    )
+    result = checks(tmp_path, mutants=0)[SOLUTION_ONLY]
+    assert (result.status, result.summary) == (Status.PASS, "the tests pass without the 1 file(s) only the solution has")

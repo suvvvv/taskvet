@@ -310,6 +310,7 @@ class HarborRunner:
         self._sources: list[Source] = []
         self._test_files: dict[str, str] = {}
         self._missing: list[str] | None = None
+        self._solution_only: list[str] | None = None
         self._running: list[docker.Container] = []
         self._stopped = False
 
@@ -396,6 +397,10 @@ class HarborRunner:
     def run_answer(self, answer: Answer) -> RunResult:
         return self._trial(Variant.BASELINE, 0, answer=answer)
 
+    def run_without(self, paths: list[str], reference: RunResult) -> RunResult:
+        """The reference solution, with these files deleted after solve.sh."""
+        return self._trial(Variant.REFERENCE, 0, verify_limit=mutant_limit(reference.duration), remove=paths)
+
     @contextmanager
     def workplace(
         self,
@@ -450,6 +455,7 @@ class HarborRunner:
         solve_limit: float = math.inf,
         verify_limit: float = math.inf,
         answer: Answer | None = None,
+        remove: list[str] | None = None,
     ) -> RunResult:
         task, seed = self.task, _seed(run_index)
         shared = task.verifier is None
@@ -465,11 +471,14 @@ class HarborRunner:
                     )
                 if mutant and not mutant.file.origin:
                     agent.write(mutant.path, mutant.source)
-                if mutant is None and not self._solve_seconds:
+                if mutant is None and not remove and not self._solve_seconds:
                     self._solve_seconds = solved.duration
                     with self._start_agent() as untouched:
                         self._sources = self._find_sources(agent, untouched)
                         self._missing = self._find_missing(agent, untouched)
+                        self._solution_only = self._find_solution_only(agent, untouched)
+                if remove:
+                    agent.must_exec("rm", "-rf", "--", *remove)
             if answer:
                 answer.put_in(agent, task.solve_user)
             look = variant is Variant.REFERENCE and mutant is None and not self._test_files
@@ -562,6 +571,57 @@ class HarborRunner:
             return []
         after = agent.exec("sh", "-c", FIND_MISSING, "sh", *before.output.split(), timeout=120)
         return [] if after.timed_out else [path for path in paths if path in after.output.split()]
+
+    def _find_solution_only(self, agent: docker.Container, untouched: docker.Container) -> list[str]:
+        """Files solve.sh copied word for word from solution/ that the agent doesn't start with, the tests don't
+        bring, and the instruction never mentions, such as test data that came with the fix.
+
+        A file in a folder the instruction names, below the working directory, counts as mentioned: that is where
+        the agent was told to make things (an app it must build, for example)."""
+        def contents(folder: Path) -> dict[str, set[bytes]]:
+            found: dict[str, set[bytes]] = {}
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    found.setdefault(path.name, set()).add(path.read_bytes())
+            return found
+
+        task = self.task
+        solution, tests = contents(task.solution_dir), contents(task.tests_dir)
+        instructions = read_instructions(task.root, task.instructions_file) or ""
+        workdir = PurePosixPath(untouched.exec("pwd", timeout=60).output.strip() or "/")
+
+        def mentioned(path: PurePosixPath) -> bool:
+            if path.name in instructions:
+                return True
+            for folder in path.parents:
+                if folder == workdir or not folder.is_relative_to(workdir) or len(folder.parts) <= 2:
+                    break  # the working directory, or a top-level folder such as /app, says too little
+                relative = folder.relative_to(workdir).as_posix()
+                if str(folder) in instructions or re.search(rf"(?<![\w/.-]){re.escape(relative)}(?![\w-])", instructions):
+                    return True
+            return False
+
+        found = []
+        for path in sorted(agent.changed_files()):
+            name = PurePosixPath(path).name
+            if (
+                name not in solution
+                or mentioned(PurePosixPath(path))
+                or path.endswith(_CODE)
+                or any(PurePosixPath(path).is_relative_to(own) for own in _OWN_FOLDERS)
+                or _INSTALLED.search(path)
+            ):
+                continue
+            data = agent.read(path)
+            if data is None or data not in solution[name] or data in tests.get(name, set()):
+                continue
+            if untouched.read(path) is None:
+                found.append(path)
+        return found
+
+    def solution_only_files(self) -> list[str] | None:
+        """Known after the first reference run; None if it didn't get that far."""
+        return self._solution_only
 
     def named_files(self) -> tuple[list[str], list[str]] | None:
         """The files the instruction names, and those of them the agent can't find. Known after the first reference

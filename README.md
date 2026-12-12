@@ -70,6 +70,7 @@ taskvet: slugify-flaky (5 runs per variant)
 | **Results are stable across runs** | Flaky tests. Each run uses a different `PYTHONHASHSEED`, so tests that depend on set or dict ordering are caught instead of passing by luck. |
 | **Tests run well within the time limit** | Tests close to the limit time out on a slower grading machine. |
 | **Files the instruction names are there** | The instruction points the agent to a file it will never find. taskvet looks for each file path the instruction names (in backticks, such as `logs/ci_failure.log`) in the agent's starting files and in what the reference solution makes. It also warns when such a file is on your machine but git ignores it, so a commit or clone of the task leaves it out. |
+| **Tests need only what the agent can make** | Harbor tasks only. The tests need a file that only the reference solution has, such as test data that came with the fix, so an agent that makes the right code change still fails. taskvet looks for files solve.sh copies word for word from `solution/` that the agent doesn't start with, the tests don't bring and the instruction never mentions. It then reruns the reference without them. Such files can also make "Tests fail without the solution" pass for the wrong reason. |
 | **Tests need every part of the solution** | Tests that accept an unfinished fix. taskvet leaves out one part of the solution at a time and runs the tests. If they still pass, so would an agent that skipped that part. |
 | **Tests catch small bugs in the solution** | Weak tests. taskvet plants small bugs in the lines the solution changes (`>=` to `>`, `+` to `-`, a constant changed, `return None`) and runs the tests on each. A bug the tests don't notice is a wrong solution an agent could submit and still pass. |
 
@@ -252,6 +253,7 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
   ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
   ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 60s limit
   ✓ PASS  Files the instruction names are there: all 1 named file(s) are there
+  ✓ PASS  Tests need only what the agent can make: the solution brings no files the agent couldn't know about
   ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
   ! WARN  Tests catch small bugs in the solution: 5 of 7 planted bugs caught; 2 of the 2 missed shown to give a wrong result
            not caught: /app/shop/shipping.py:5: `>=` -> `>`, `100` -> `101`  [af0c583f]

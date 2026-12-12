@@ -87,6 +87,7 @@ def vet(
             check_stable(reference, baseline),
             check_time(task, reference),
             check_named_files(task, runner.named_files()),
+            *([check_solution_only_files(runner, reference[0], progress)] if harbor else []),
             *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
         ]
     return Report(task, runs, checks)
@@ -262,6 +263,39 @@ def check_named_files(task: Task | HarborTask, named: tuple[list[str], list[str]
     details.append("check .gitignore and the Dockerfile's COPY lines; a missing file can also mean a typo in the instruction")
     count = len(set(missing) | set(ignored))
     return CheckResult(name, Status.WARN, f"{count} of {len(paths)} named file(s) won't be there for the agent", details)
+
+
+def check_solution_only_files(
+    runner: HarborRunner, reference: RunResult, progress: Callable[[str], None] = lambda step: None
+) -> CheckResult:
+    """The tests shouldn't need files that only the reference solution has, such as test data that came with the
+    fix: an agent that makes the same code change would still fail."""
+    name = "Tests need only what the agent can make"
+    found = runner.solution_only_files()
+    if found is None or not reference.passed:
+        return CheckResult(name, Status.SKIP, "needs a passing reference run")
+    if not found:
+        return CheckResult(name, Status.PASS, "the solution brings no files the agent couldn't know about")
+    progress(f"reference run without {len(found)} file(s) only the solution has")
+    without = runner.run_without(found, reference)
+    if not without.passed:
+        shown = [f"only in the solution: {path}" for path in found[:10]]
+        if len(found) > 10:
+            shown.append(f"and {len(found) - 10} more")
+        return CheckResult(
+            name,
+            Status.WARN,
+            f"the tests fail without {len(found)} file(s) that only the solution has",
+            [
+                *shown,
+                "the instruction doesn't mention them, so an agent that makes the right code change still fails",
+                (
+                    "if they are test data, put them in tests/ or the starting files. They can also make "
+                    "'Tests fail without the solution' pass for the wrong reason"
+                ),
+            ],
+        )
+    return CheckResult(name, Status.PASS, f"the tests pass without the {len(found)} file(s) only the solution has")
 
 
 CHECKED_FILE = "taskvet-checked.txt"
