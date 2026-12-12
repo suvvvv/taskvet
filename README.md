@@ -228,7 +228,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.14.1
+      - uses: suvvvv/taskvet@v0.15.0
         with:
           tasks: tasks/*
 ```
