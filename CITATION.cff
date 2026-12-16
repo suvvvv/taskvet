@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use taskvet, please cite it as below."
+title: "taskvet: find coding-agent tasks where a wrong solution still gets full marks"
+type: software
+authors:
+  - family-names: Sanapathi
+    given-names: Suvarna
+version: 0.15.0
+date-released: 2026-12-12
+license: MIT
+url: "https://taskvet.tech"
+repository-code: "https://github.com/suvvvv/taskvet"
+keywords:
+  - evals
+  - benchmarks
+  - coding agents
+  - RL environments
+  - mutation testing

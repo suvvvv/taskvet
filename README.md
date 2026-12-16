@@ -2,11 +2,29 @@
 
 **Find coding-agent tasks where a wrong solution still gets full marks.**
 
-I ran taskvet on the 34 Python tasks in Aider's polyglot benchmark. **In at least 7 of them, a wrong solution passes every test.** In the poker task, for example, a solution that says three kings beat a straight is scored as correct. [Read the study](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md).
+[![PyPI](https://img.shields.io/pypi/v/taskvet)](https://pypi.org/project/taskvet/) [![GitHub Action](https://img.shields.io/badge/GitHub%20Action-Marketplace-blue)](https://github.com/marketplace/actions/taskvet) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-On Terminal-Bench, two planted bugs that the tests missed led me to a bug in a task's reference solution, which can lose events that arrive late ([report](https://github.com/harbor-framework/terminal-bench/issues/2954), open).
+taskvet checks the tasks used to train and score AI coding agents. It runs each task, plants small bugs in the reference solution and leaves out parts of it, then shows which ones the hidden tests never catch, with an input that proves the answer is wrong. It doesn't use an AI model, so the same task gives the same report every time, and it needs no API key.
 
-taskvet runs on your machine or in CI. It doesn't use an AI model, so it needs no API key.
+## What it has found
+
+| Benchmark | Finding | Status |
+|---|---|---|
+| [Aider polyglot](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md) (Python) | In at least 7 of 34 tasks, a wrong solution passes every test. One ranks three of a kind level with a straight | Published study |
+| Terminal-Bench | 18 of 79 full-mark leaderboard attempts behave differently from the program they had to copy, and a reference solution can lose events that arrive late | [Report](https://github.com/harbor-framework/terminal-bench/pull/1612#issuecomment-7484656026), [#2954](https://github.com/harbor-framework/terminal-bench/issues/2954) |
+| FrontierSWE v2 | The circuit-simulator grader gave 99/99 to a simulator that ignored 25 model parameters | [#24](https://github.com/Proximal-Labs/frontier-swe-v2/issues/24) |
+| SkillsBench | 3 of 15 tasks give full reward to wrong answers | [#1120](https://github.com/benchflow-ai/skillsbench/issues/1120) |
+| Hugging Face Repo2RLEnv | 15 of 100 tasks no longer give their own correct solution full reward | [#322](https://github.com/huggingface/Repo2RLEnv/issues/322) |
+| FeatBench | 7 of 156 tasks run no existing tests, so breaking old behaviour still passes; 5 more accept unfinished solutions | [#11](https://github.com/THU-Agent/FeatBench/issues/11) |
+| Harbor's SWE-smith tasks | 10 of 100 reference patches are corrupt, so those tasks can't be solved as shipped | [#282](https://github.com/harbor-framework/harbor-datasets/issues/282#issuecomment-7733805665) |
+| checkhound (prompt injection) | Unsafe fixes still scored "safe", for example an API-key check that accepts an empty header | Fixed the same day ([report](https://github.com/harbor-framework/harbor-datasets/pull/352#issuecomment-7587269863)) |
+| swe-task-bench | Planted bugs survived in 5 of 16 tasks. After new tests, 4 saved AI attempts flipped from "resolved" to failed | Fixed, [credits taskvet](https://github.com/Rashed-AlAmin/swe-task-bench#test-strength-audit-taskvet) |
+
+Every finding was reported to the benchmark's maintainers with a way to reproduce it.
+
+### One team's review, end to end
+
+[swe-task-bench](https://github.com/Rashed-AlAmin/swe-task-bench) has 16 coding tasks graded by tests, each with saved AI attempts. taskvet found 5 tasks where small bugs planted in the reference fix still passed every test. In one, two saved attempts crashed on a prompt with no input and still counted as solved, because the test only checked the exit code. The maintainer added regression tests and regraded: 4 attempts flipped from "resolved" to failed. To run taskvet on every new task, use the [GitHub Action](#check-every-new-task-in-ci).
 
 ## Try it
 
@@ -390,6 +408,10 @@ The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder h
 - Planting bugs and leaving out parts in JavaScript, TypeScript and Go
 
 Ideas and bug reports are welcome. Please open an issue.
+
+## Citing taskvet
+
+If you use taskvet in research, GitHub's "Cite this repository" button gives a citation (from `CITATION.cff`).
 
 ## License
 
