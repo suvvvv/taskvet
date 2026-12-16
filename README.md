@@ -231,13 +231,14 @@ Comparing passing answers with the reference is an idea from research: see [Patc
 
 ## Check every new task in CI
 
-This GitHub Action checks your tasks on every pull request and puts the report on the job's summary page. The job fails when a check fails. Weak tests are a warning, so they don't fail it.
+This GitHub Action checks your tasks on every pull request. It puts the full report on the job's summary page and posts the results as one comment on the pull request, updated on each run. The job fails when a check fails. Weak tests are a warning, so they don't fail it.
 
 ```yaml
 name: taskvet
 on: pull_request
 permissions:
   contents: read
+  pull-requests: write  # for the results comment
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -246,12 +247,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.15.0
+      - uses: suvvvv/taskvet@v0.16.0
         with:
           tasks: tasks/*
+          changed-only: true  # check only the tasks this pull request changes
 ```
 
-`runs` and `mutants` can be set too. Pull requests can contain anyone's code, so keep `on: pull_request` (not `pull_request_target`) and don't give this job secrets.
+The comment looks like this:
+
+> Checked 3 tasks: 1 ok, 1 with warnings, 1 failing.
+>
+> | Task | Result |
+> |---|---|
+> | fix-date-parsing | ❌ 1 failed, 1 warning |
+> | add-retry-flag | ⚠️ 2 warnings |
+> | slugify | ✅ ok |
+
+Inputs:
+
+- `tasks`: task folders, separated by spaces or new lines. Patterns such as `tasks/*` work.
+- `changed-only` (default `false`): on pull requests, check only the task folders the pull request changes. Useful when a repo has many tasks.
+- `comment` (default `true`): post the results comment. It needs `pull-requests: write`. Pull requests from forks only get a read-only token, so they get the job summary but no comment.
+- `runs` (default `3`) and `mutants` (default `20`).
+
+Pull requests can contain anyone's code, so keep `on: pull_request` (not `pull_request_target`) and don't give this job secrets.
 
 ## Harbor and Terminal-Bench tasks
 

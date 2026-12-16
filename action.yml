@@ -13,6 +13,15 @@ inputs:
   mutants:
     description: Most planted bugs to try per task (0 to skip)
     default: "20"
+  changed-only:
+    description: On pull requests, check only the task folders that the pull request changes
+    default: "false"
+  comment:
+    description: On pull requests, post the results as one comment, updated on each run (needs `pull-requests: write`)
+    default: "true"
+  github-token:
+    description: Token used to post the comment
+    default: ${{ github.token }}
 runs:
   using: composite
   steps:
@@ -25,4 +34,7 @@ runs:
         TASKS: ${{ inputs.tasks }}
         RUNS: ${{ inputs.runs }}
         MUTANTS: ${{ inputs.mutants }}
+        CHANGED_ONLY: ${{ inputs.changed-only }}
+        COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/action.sh"
