@@ -161,3 +161,11 @@ def test_changed_only_with_no_task_changes_checks_nothing(tmp_path):
     assert "changes no task folders" in result.stdout
     assert "taskvet: slugify-good" not in result.stdout
     assert "changes no task folders" in summary
+
+
+def test_action_yml_descriptions_with_a_colon_are_quoted():
+    # An unquoted ": " inside a value makes GitHub reject the whole action.yml
+    for line in (ROOT / "action.yml").read_text().splitlines():
+        key, sep, value = line.strip().partition(": ")
+        if sep and key == "description" and not value.startswith(('"', "'")):
+            assert ": " not in value, line

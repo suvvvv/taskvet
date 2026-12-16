@@ -17,7 +17,7 @@ inputs:
     description: On pull requests, check only the task folders that the pull request changes
     default: "false"
   comment:
-    description: On pull requests, post the results as one comment, updated on each run (needs `pull-requests: write`)
+    description: "On pull requests, post the results as one comment, updated on each run (needs `pull-requests: write`)"
     default: "true"
   github-token:
     description: Token used to post the comment
