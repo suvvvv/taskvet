@@ -169,3 +169,10 @@ def test_action_yml_descriptions_with_a_colon_are_quoted():
         key, sep, value = line.strip().partition(": ")
         if sep and key == "description" and not value.startswith(('"', "'")):
             assert ": " not in value, line
+
+
+def test_the_metric_input_is_passed_to_taskvet(tmp_path):
+    # examples/good isn't a Harbor task, so taskvet refusing --metric shows the input got through
+    result, _ = run_action(tmp_path, "examples/good", METRIC="safe_pass")
+    assert result.returncode != 0
+    assert "--metric is only for Harbor tasks" in result.stdout

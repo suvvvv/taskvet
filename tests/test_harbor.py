@@ -110,15 +110,25 @@ def test_older_fields_are_understood(tmp_path):
 def test_reward_files():
     assert _reward(None, b"1\n") == (1.0, None)
     assert _reward(b'{"reward": 1, "speed": 0.2}', b"0") == (1.0, None)
-    assert _reward(b'{"a": 1, "b": 0.5}', None) == (0.5, None)
+    assert _reward(b'{"score": 0.5}', None) == (0.5, None)  # a single metric needs no name
     for bad in (_reward(None, None), _reward(None, b""), _reward(b'{"reward": "yes"}', None), _reward(b"{}", None)):
         assert bad[0] is None and bad[1]
 
 
 def test_reward_metric_picks_one_of_several():
     scores = b'{"utility": 1, "attack_success": 0, "safe_pass": 1}'
-    assert _reward(scores, None) == (0.0, None)  # without --metric the lowest counts
+    # Without --metric taskvet doesn't guess: taking the lowest here would fail a correct solution,
+    # since attack_success is better low
+    unnamed = _reward(scores, None)
+    assert unnamed[0] is None
+    assert "utility=1, attack_success=0, safe_pass=1" in unnamed[1] and "--metric NAME" in unnamed[1]
     assert _reward(scores, None, "safe_pass") == (1.0, None)
+    assert _reward(scores, None, "all") == (0.0, None)  # every metric counts: the lowest decides
+    assert _reward(b'{"a": 1, "b": 2}', None, "all") == (1.0, None)
+    assert _reward(b'{"reward": 1, "speed": 0.2}', None, "all") == (0.2, None)
+    assert _reward(b'{"all": 1, "b": 0}', None, "all") == (1.0, None)  # a metric named all is that metric
+    assert _reward(b'{"reward": 1, "note": "ok"}', None) == (1.0, None)
+    assert "note" in _reward(b'{"a": 1, "note": "ok"}', None)[1]
     assert _reward(b'{"reward": 0, "safe_pass": 1}', None, "safe_pass") == (1.0, None)
     missing = _reward(scores, None, "score")
     assert missing[0] is None and "no metric 'score'" in missing[1] and "safe_pass" in missing[1]

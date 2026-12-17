@@ -269,6 +269,7 @@ Inputs:
 - `changed-only` (default `false`): on pull requests, check only the task folders the pull request changes. Useful when a repo has many tasks.
 - `comment` (default `true`): post the results comment. It needs `pull-requests: write`. Pull requests from forks only get a read-only token, so they get the job summary but no comment.
 - `runs` (default `3`) and `mutants` (default `20`).
+- `metric`: for Harbor tasks whose `reward.json` has several metrics and no `reward`, the one that decides a pass, or `all`.
 
 Pull requests can contain anyone's code, so keep `on: pull_request` (not `pull_request_target`) and don't give this job secrets.
 
@@ -307,7 +308,7 @@ taskvet: taskvet/harbor-weak-boundary-test (3 runs per variant)
 
 The oracle passes and doing nothing fails, so this task looks fine. But the instruction says orders of 100 *or more* ship free, and no test uses exactly 100.
 
-Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, the lowest one counts. To choose the one that decides, pass `--metric NAME` (for example `--metric safe_pass` when `reward.json` also has a lower-is-better score like `attack_success`).
+Each run is like a Harbor trial: a fresh container, `solve.sh`, then `test.sh` in the same container or in a separate verifier that only gets the task's artifacts. A run passes when the reward is 1 or more. If `reward.json` has several metrics and none is called `reward`, taskvet doesn't guess, because some scores (like an attack's success rate) are better low. It stops and asks you to choose the one that decides a pass with `--metric NAME` (for example `--metric safe_pass`), or `--metric all` if every metric must be 1 or more.
 
 taskvet plants bugs in the Python code that `solve.sh` adds or changes, or, if there is none, in the Python scripts in `solution/`.
 
@@ -404,7 +405,7 @@ taskvet check path/to/task --json           # machine-readable report
 taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
 taskvet check tasks/* --short                # one line per task: its verdict and where the problems are
 taskvet check path/to/task --no-proof       # don't look for inputs that show each survivor is wrong (faster)
-taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several
+taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several (or all)
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 
 taskvet compare path/to/task --answers DIR             # which passing answers are different?

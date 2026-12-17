@@ -213,8 +213,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument(
             "--metric",
             metavar="NAME",
-            help="for Harbor tasks whose reward.json has several metrics: the one that must be 1 or more for a pass "
-            "(default: reward, or else the lowest metric)",
+            help="for Harbor tasks whose reward.json has several metrics: the one that must be 1 or more for a pass, "
+            "or 'all' if every metric must be (default: reward; with several metrics and no reward, taskvet asks)",
         )
     args = parser.parse_args(argv)
 

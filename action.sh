@@ -44,7 +44,9 @@ if [ "${CHANGED_ONLY:-false}" = "true" ] && [ -n "$base" ]; then
 fi
 
 report=$(mktemp)
-python -m taskvet.cli check --runs "$RUNS" --mutants "$MUTANTS" -- "${folders[@]}" 2>&1 | tee "$report"
+options=(--runs "$RUNS" --mutants "$MUTANTS")
+if [[ -n "${METRIC:-}" ]]; then options+=(--metric "$METRIC"); fi
+python -m taskvet.cli check "${options[@]}" -- "${folders[@]}" 2>&1 | tee "$report"
 status=${PIPESTATUS[0]}
 
 {

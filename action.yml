@@ -13,6 +13,9 @@ inputs:
   mutants:
     description: Most planted bugs to try per task (0 to skip)
     default: "20"
+  metric:
+    description: "For Harbor tasks whose reward.json has several metrics and no reward: the one that decides a pass, or all"
+    default: ""
   changed-only:
     description: On pull requests, check only the task folders that the pull request changes
     default: "false"
@@ -34,6 +37,7 @@ runs:
         TASKS: ${{ inputs.tasks }}
         RUNS: ${{ inputs.runs }}
         MUTANTS: ${{ inputs.mutants }}
+        METRIC: ${{ inputs.metric }}
         CHANGED_ONLY: ${{ inputs.changed-only }}
         COMMENT: ${{ inputs.comment }}
         GITHUB_TOKEN: ${{ inputs.github-token }}

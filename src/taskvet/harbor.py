@@ -48,6 +48,7 @@ _INSTALLED = re.compile(
 _CODE = (".py", ".go")  # the languages whose solutions can have parts left out
 _OWN_FOLDERS = ("/solution", "/tests", "/oracle", "/verifier", "/logs")
 _INPUTS = "/taskvet-inputs"
+ALL_METRICS = "all"  # --metric all: every metric in reward.json must be 1 or more
 
 
 @dataclass(frozen=True)
@@ -740,29 +741,42 @@ def _reward(
 ) -> tuple[float | None, str | None]:
     """The reward and, if there isn't a valid one, what's wrong.
 
-    With several metrics, ``metric`` counts if it's given, then ``reward`` if there is one,
-    otherwise the lowest.
+    With several metrics, ``metric`` counts if it's given, then ``reward`` if there is one. Otherwise taskvet
+    can't know which metric decides a pass (some, like an attack's success rate, are better low), so it asks
+    for ``--metric`` rather than guess. ``--metric all`` makes every metric count: the lowest decides.
     """
     try:
         if json_file is not None:
             values = json.loads(json_file)
-            if isinstance(values, dict) and metric is not None:
+            if isinstance(values, dict) and metric is not None and (metric != ALL_METRICS or metric in values):
                 if metric not in values:
                     return None, f"reward.json has no metric {metric!r} (it has: {', '.join(map(str, values)) or 'none'})"
                 values = [values[metric]]
+            elif isinstance(values, dict) and "reward" in values and metric is None:
+                values = [values["reward"]]
+            elif isinstance(values, dict) and len(values) > 1 and metric is None:
+                found = ", ".join(f"{name}={value:g}" if _is_number(value) else str(name) for name, value in values.items())
+                return None, (
+                    f"reward.json has several metrics and no 'reward' ({found}): choose the one that decides a pass "
+                    f"with --metric NAME, or --metric {ALL_METRICS} if every one must be 1"
+                )
             elif isinstance(values, dict):
-                values = [values["reward"]] if "reward" in values else list(values.values())
+                values = list(values.values())
             else:
                 values = [values]
         elif text_file is not None:
             values = [float(text_file)]
         else:
             return None, "test.sh wrote no reward"
-        if values and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        if values and all(_is_number(v) for v in values):
             return float(min(values)), None
     except ValueError:
         pass
     return None, "test.sh wrote an invalid reward"
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)
 
 
 def _ctrf(data: bytes | None) -> dict[str, str]:
