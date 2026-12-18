@@ -194,7 +194,7 @@ taskvet: wrote suggested/test_taskvet_grade_weak_boundary_test.py (1 test)
 ```
 
 ```python
-# Tests that taskvet 0.18.0 suggests, made from tests/test_grading.py: put this file in the same folder.
+# Tests that taskvet 0.19.0 suggests, made from tests/test_grading.py: put this file in the same folder.
 # Each one passed with the reference solution and failed with the wrong solutions named above it,
 # which pass the task's own tests. Check them against the instructions before you keep them.
 
@@ -286,7 +286,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.18.0
+      - uses: suvvvv/taskvet@v0.19.0
         with:
           tasks: tasks/*
           changed-only: true  # check only the tasks this pull request changes
