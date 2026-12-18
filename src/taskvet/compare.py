@@ -20,7 +20,7 @@ from .harbor import HarborRunner, HarborTask
 from .mutate import Mutant
 from .runner import Input, LocalRunner, Shown, Variant
 from .task import Task, TaskError
-from .vary import Plan, choose, is_test_file, make_plan
+from .vary import Plan, VariedTest, Version, choose, is_test_file, make_plan
 
 BUDGET = 30  # about how many seconds taskvet's own inputs may take with one answer
 MOST = 3000  # and how many there can be
@@ -124,6 +124,10 @@ class _Own:
         tests = [t for t in plan.tests if t.control.key in first and not first[t.control.key].exit_code]
         chosen = choose(tests, self.seconds, BUDGET, MOST)
         self.script = self._input(plan.write(folder / "versions", chosen))
+        self.files = plan.files
+        self.versions: dict[str, tuple[VariedTest, Version]] = {
+            version.key: (test, version) for test in tests for version in chosen[test.control.key]
+        }
         self.reference, second = (self.show(Variant.REFERENCE, None, i) for i in range(2))
         self.results = {}
         for test in tests:
@@ -147,7 +151,7 @@ class _Own:
             row = json.loads(line)
             if row.get("status") in ("ok", "error"):
                 self.seconds.setdefault(row["key"], row["seconds"])
-                shown[row["key"]] = Shown(int(row["status"] == "error"), "\n".join(row["shown"]))
+                shown[row["key"]] = Shown(int(row["status"] == "error"), "\n".join(row["shown"]), values=tuple(row["shown"]))
         return shown
 
     def comparable(self, key: str, shown: dict[str, Shown]) -> bool:
@@ -236,6 +240,20 @@ def compare(
 
 
 @dataclass(frozen=True)
+class Case:
+    """All about the input of a proof, to write a test with it (see suggest.py)."""
+
+    path: str  # the test file it was made from, where the tests run
+    text: str  # that file's text
+    name: str  # the test function
+    owner: str | None  # its class, if any
+    code: str  # the function with one value changed, showing what it checked (see vary.py)
+    value: str  # the new value, as code
+    reference: tuple[str, ...]  # each value the reference showed
+    wrong: tuple[str, ...]  # and the wrong solution. If it raised an error, the last one says which
+
+
+@dataclass(frozen=True)
 class Proof:
     """An input on which a wrong solution that passes the tests does something else than the reference."""
 
@@ -243,6 +261,7 @@ class Proof:
     test: str | None  # the test it was made from
     reference: str  # what the reference shows there
     wrong: str  # and what the wrong solution shows
+    case: Case | None = field(default=None, compare=False)
 
 
 def prove(
@@ -277,7 +296,12 @@ def prove(
             key = min(keys, key=lambda k: len(trying.results[k].name))  # the shortest input reads best
             result = trying.results[key]
             expected, got = _around_difference(*_first_difference(result.expected, first[key], _line))
-            return Proof(_line(result.name), result.test, expected, got)
+            test, version = trying.versions[key]
+            path, text = trying.files[test.file]
+            case = Case(
+                path, text, test.name, test.owner, version.code, version.value, result.expected.values, first[key].values
+            )
+            return Proof(_line(result.name), result.test, expected, got, case)
 
         found: dict[Mutant, Proof | None] = {}
         with ThreadPoolExecutor(max(1, jobs)) as pool:

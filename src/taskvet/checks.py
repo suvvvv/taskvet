@@ -10,14 +10,15 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .compare import Proof, prove
 from .harbor import HarborRunner, HarborTask, StepFailed
 from .mutate import Mutant, control, mutants_of, read_instructions
 from .named import ignored_by_git
-from .parts import describe, parts_of
+from .parts import Part, describe, parts_of
 from .runner import FAILED, PASSED, LocalRunner, RunResult, Variant
+from .suggest import PYTHON_ONLY, SuggestedTest, Suggestions, file_stem, suggest
 from .task import Task, TaskError
 
 
@@ -34,6 +35,8 @@ class CheckResult:
     status: Status
     summary: str
     details: list[str] = field(default_factory=list)
+    tests: list[SuggestedTest] = field(default_factory=list)  # with --suggest-tests: tests for its survivors
+    test_files: dict[str, str] = field(default_factory=dict)  # and the files they are in, by name
 
 
 @dataclass
@@ -76,6 +79,7 @@ def vet(
     proof: bool = True,
     steps: Sequence[str] = (),
     on_step: Callable[[Report], None] | None = None,
+    tests: bool = False,
 ) -> Report:
     """Run every check on the task.
 
@@ -86,6 +90,9 @@ def vet(
 
     A multi-step task is checked step by step: only the ``steps`` named (by name or number), or all of them. After
     each step, ``on_step`` gets the report so far, so a run that stops early still shows the steps it finished.
+
+    With ``tests``, taskvet also writes a test for each surviving wrong solution that it showed giving a wrong
+    result, and keeps it if it passes with the reference and fails with the wrong solution (see suggest.py).
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
@@ -93,13 +100,13 @@ def vet(
         raise ValueError("jobs must be at least 1")
     harbor = isinstance(task, HarborTask)
     if harbor and task.steps:
-        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps, on_step)
+        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps, on_step, tests)
     if steps:
         raise TaskError(f"{task.root}: --step is only for multi-step Harbor tasks")
     if harbor:
         progress("building images")
     with HarborRunner(task) if harbor else LocalRunner(task) as runner:
-        checks = _checks(task, runner, runs, mutants, progress, jobs, proof)
+        checks = _checks(task, runner, runs, mutants, progress, jobs, proof, tests)
     return Report(task, runs, checks)
 
 
@@ -111,6 +118,7 @@ def _checks(
     progress: Callable[[str], None],
     jobs: int | None,
     proof: bool,
+    tests: bool = False,
 ) -> list[CheckResult]:
     harbor = isinstance(task, HarborTask)
     results: dict[Variant, list[RunResult]] = {Variant.REFERENCE: [], Variant.BASELINE: []}
@@ -128,7 +136,7 @@ def _checks(
         check_time(task, reference),
         check_named_files(task, runner.named_files()),
         *([check_solution_only_files(runner, reference[0], progress)] if harbor else []),
-        *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
+        *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof, tests),
     ]
 
 
@@ -141,6 +149,7 @@ def _vet_steps(
     proof: bool,
     wanted: Sequence[str],
     on_step: Callable[[Report], None] | None = None,
+    tests: bool = False,
 ) -> Report:
     """Check the chosen steps in order. Each starts where the reference solutions of the steps before it left off,
     so once a step can't be solved, the later ones aren't checked."""
@@ -171,7 +180,7 @@ def _vet_steps(
                     on_step(Report(task, runs, [], list(reports)))
                 continue
             with HarborRunner(step, chain, start, chain.steps_before(step)) as runner:
-                checks = _checks(step, runner, runs, mutants, say, jobs, proof)
+                checks = _checks(step, runner, runs, mutants, say, jobs, proof, tests)
             reports.append(StepReport(step.step, number, checks, chain.step_notes.get(step.step, [])))
             if on_step:
                 on_step(Report(task, runs, [], list(reports)))
@@ -414,9 +423,12 @@ def part_id(part: Mutant) -> str:
     return _id("part", part.path, *part.removed, "+", *part.added)
 
 
-def _by_line(survivors: list[Mutant], proofs: dict[Mutant, Proof | None] | None = None) -> list[str]:
+def _by_line(
+    survivors: list[Mutant], proofs: dict[Mutant, Proof | None] | None = None, suggested: Suggestions | None = None
+) -> list[str]:
     """The bugs the tests missed, one entry per line of code (with the id to mark it as checked),
-    followed by the code itself and, if taskvet looked, an input that shows the bug. Lines with such an input come first."""
+    followed by the code itself and, if taskvet looked, an input that shows the bug and the test it suggests.
+    Lines with such an input come first."""
     proofs = proofs or {}
     lines: dict[tuple[str, int], list[Mutant]] = {}
     for mutant in survivors:
@@ -430,6 +442,7 @@ def _by_line(survivors: list[Mutant], proofs: dict[Mutant, Proof | None] | None 
         proven = next((m for m in group if proofs.get(m)), None)
         shown = proofs[proven] if proven else None
         lines_ += _proof_lines(shown, all(m in proofs for m in group), f"with {proven.description}" if proven else "")
+        lines_ += _suggested_lines(suggested, group)
         entries.append((shown is None, lines_))
     entries.sort(key=lambda entry: entry[0])  # stable: shown ones first, otherwise in order
     return [line for _, lines_ in entries for line in lines_]
@@ -446,6 +459,41 @@ def _proof_lines(shown: Proof | None, looked: bool, label: str = "", indent: str
     if looked:
         return [f"{indent}not shown wrong by inputs made from the tests: may be harmless, check by hand"]
     return []
+
+
+def _suggested_lines(suggested: Suggestions | None, group: list[Mutant], indent: str = "    ") -> list[str]:
+    """The tests that catch these survivors, or why taskvet has none for one that it showed wrong."""
+    if suggested is None:
+        return []
+    names = list(dict.fromkeys(f"{t.file}::{t.name}" for m in group if (t := suggested.tests.get(m))))
+    if names:
+        return [f"{indent}suggested test: {', '.join(names)}"]
+    why = next((suggested.dropped[m] for m in group if m in suggested.dropped), None)
+    return [_shorten(_printable(f"{indent}no test suggested: {why}"))] if why else []
+
+
+def _suggested_tests(suggested: Suggestions | None, survivors: list[Mutant]) -> tuple[list[SuggestedTest], list[str]]:
+    """The tests for these survivors, and a line that sums them up."""
+    if suggested is None:
+        return [], []
+    tests = list({id(t): t for m in survivors if (t := suggested.tests.get(m))}.values())
+    dropped = sum(1 for m in survivors if m in suggested.dropped)
+    if not tests and not dropped:
+        return [], []
+    files = ", ".join(dict.fromkeys(t.file for t in tests))
+    line = f"suggested tests: {len(tests)} in {files}" if tests else "suggested tests: none"
+    if dropped:
+        line += f"; {dropped} survivor(s) shown wrong got none (see 'no test suggested')"
+    return tests, [line]
+
+
+def _catches(mutant: Mutant) -> str:
+    """A survivor in a few words, for a comment above a suggested test, e.g. ``apikey.py:8 'bearer ' -> ''``."""
+    name = PurePosixPath(mutant.path).name
+    if isinstance(mutant, Part):
+        where = describe(mutant)[0].removeprefix("can be left out: ").replace(mutant.path, name, 1)
+        return f"{where} left out (taskvet [{part_id(mutant)}])"
+    return f"{name}:{mutant.line} {mutant.description.replace('`', '')} (taskvet [{_line_id(mutant)}])"
 
 
 def _shown_count(survivors: list[Mutant], proofs: dict[Mutant, Proof | None], noun: str) -> str:
@@ -537,11 +585,12 @@ def check_wrong_solutions(
     progress: Callable[[str], None],
     jobs: int = 1,
     proof: bool = True,
+    tests: bool = False,
 ) -> list[CheckResult]:
     """Make the solution wrong, by leaving out a part or planting a small bug. The tests should notice each time.
 
     With ``proof``, the wrong solutions that pass are tried on inputs made from the tests, to show which ones
-    give a wrong result (see compare.prove)."""
+    give a wrong result (see compare.prove). With ``tests`` too, those inputs become tests (see suggest.py)."""
     names = needed, caught = "Tests need every part of the solution", "Tests catch small bugs in the solution"
     if limit <= 0:
         return [CheckResult(name, Status.SKIP, "disabled with --mutants 0") for name in names]
@@ -580,14 +629,19 @@ def check_wrong_solutions(
     unchecked = [m for m in part_outcome.survivors if part_id(m) not in checked]
     unchecked += [m for m in bug_outcome.survivors if _line_id(m) not in checked]
     proof_notes = []
+    suggested = None
     if proof and unchecked:
         try:
             proofs = prove(runner, unchecked, jobs, progress)
         except TaskError as e:
             proof_notes.append(f"couldn't look for inputs that show these: {e}")
+            if tests:
+                proof_notes.append(f"no tests suggested: {PYTHON_ONLY}")
+    if tests and any(proofs.values()):
+        suggested = suggest(runner, proofs, _catches, file_stem(runner.task.name), jobs, progress)
     return [
-        _check_parts(needed, parts, part_outcome, notes + proof_notes, checked, proofs),
-        _check_bugs(caught, bugs, bug_outcome, notes + proof_notes, checked, proofs),
+        _check_parts(needed, parts, part_outcome, notes + proof_notes, checked, proofs, suggested),
+        _check_bugs(caught, bugs, bug_outcome, notes + proof_notes, checked, proofs, suggested),
     ]
 
 
@@ -598,6 +652,7 @@ def _check_parts(
     notes: list[str],
     checked: set[str] = frozenset(),
     proofs: dict[Mutant, Proof | None] | None = None,
+    suggested: Suggestions | None = None,
 ) -> CheckResult:
     if not parts:
         return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python or Go file")
@@ -608,13 +663,16 @@ def _check_parts(
         where, *code = describe(part)
         lines_ = [_shorten(_printable(f"{where}  [{part_id(part)}]")), *(_shorten(_printable(line)) for line in code)]
         lines_ += _proof_lines(proofs.get(part), part in proofs, "without this part")
+        lines_ += _suggested_lines(suggested, [part])
         entries.append((not proofs.get(part), lines_))
     entries.sort(key=lambda entry: entry[0])
     details = [line for _, lines_ in entries for line in lines_]
+    tests, summed_up = _suggested_tests(suggested, survivors)
     if survivors:
         details.append("an agent could skip these and still pass; add a test, or ignore it if the change is only a tidy-up")
         if any(proofs.get(p) for p in survivors):
             details.append("for one shown wrong, a test with that input catches it")
+        details += summed_up
         details.append(_HOW_TO_CHECK)
     details += _checked_note(marked, "part(s)") + notes
     if outcome.ungraded:
@@ -627,7 +685,13 @@ def _check_parts(
     summary += _shown_count(survivors, proofs, "left out")
     if marked:
         summary += f", {marked} marked as checked"
-    return CheckResult(name, Status.WARN if survivors else Status.PASS, summary, details)
+    return _with_tests(CheckResult(name, Status.WARN if survivors else Status.PASS, summary, details), tests, suggested)
+
+
+def _with_tests(check: CheckResult, tests: list[SuggestedTest], suggested: Suggestions | None) -> CheckResult:
+    check.tests = tests
+    check.test_files = {t.file: suggested.files[t.file] for t in tests} if suggested else {}
+    return check
 
 
 def _check_bugs(
@@ -637,12 +701,14 @@ def _check_bugs(
     notes: list[str],
     checked: set[str] = frozenset(),
     proofs: dict[Mutant, Proof | None] | None = None,
+    suggested: Suggestions | None = None,
 ) -> CheckResult:
     if not bugs:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate (bugs are planted only in Python so far)")
     survivors, marked = _unchecked(outcome.survivors, checked, _line_id)
     proofs = proofs or {}
-    details = _by_line(survivors, proofs) + _checked_note(marked, "planted bug(s)") + notes
+    details = _by_line(survivors, proofs, suggested) + _checked_note(marked, "planted bug(s)") + notes
+    tests, summed_up = _suggested_tests(suggested, survivors)
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
     if outcome.total == 0:
@@ -656,10 +722,12 @@ def _check_bugs(
         if any(m.file.path.startswith("/") and m.file.origin is None for m in survivors):
             # Planted after solve.sh ran, so output it had already made from the code is still correct
             details.append("the tests may only check output that solve.sh had already made")
-            return CheckResult(name, Status.WARN, summary, details)
-        return CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details)
+            return _with_tests(CheckResult(name, Status.WARN, summary, details + summed_up), tests, suggested)
+        failed = CheckResult(name, Status.FAIL, summary + ": the tests don't check the solution's logic", details + summed_up)
+        return _with_tests(failed, tests, suggested)
     details.append("each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless")
     if any(proofs.get(m) for m in survivors):
         details.append("for one shown wrong, a test with that input catches it")
+    details += summed_up
     details.append(_HOW_TO_CHECK)
-    return CheckResult(name, Status.WARN, summary, details)
+    return _with_tests(CheckResult(name, Status.WARN, summary, details), tests, suggested)

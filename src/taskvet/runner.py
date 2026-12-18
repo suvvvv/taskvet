@@ -92,6 +92,7 @@ class Shown:
     exit_code: int | None  # None if it timed out
     output: str
     errors: str = ""
+    values: tuple[str, ...] = field(default=(), compare=False)  # for inputs made from tests: each value shown
 
     @property
     def timed_out(self) -> bool:

@@ -142,7 +142,10 @@ def _finding(check) -> str:
 def report_to_dict(report: Report) -> dict:
     """For a multi-step task, each check also has the name of its step, and "steps" lists them."""
     def check(c: CheckResult, step: str | None = None) -> dict:
-        return {**({"step": step} if step else {}), "name": c.name, "status": c.status.value, "summary": c.summary, "details": c.details}
+        found = {**({"step": step} if step else {}), "name": c.name, "status": c.status.value, "summary": c.summary, "details": c.details}
+        if c.tests:
+            found["suggested_tests"] = [{"file": t.file, "name": t.name, "catches": t.catches, "code": t.code} for t in c.tests]
+        return found
 
     found = {
         "task": report.task.name,
@@ -150,6 +153,8 @@ def report_to_dict(report: Report) -> dict:
         "ok": report.ok,
         "checks": [check(c) for c in report.checks] + [check(c, s.name) for s in report.steps for c in s.checks],
     }
+    if files := suggested_files(report):
+        found["suggested_test_files"] = files
     if report.steps:
         found["steps"] = [
             {"name": s.name, "number": s.number, "ok": all(c.status is not Status.FAIL for c in s.checks), "notes": s.notes}
@@ -179,7 +184,33 @@ def markdown_report(report: Report) -> str:
             shown = check.details[:MARKDOWN_DETAILS]
             more = len(check.details) - len(shown)
             lines += ["", "```", *shown, *([f"... and {more} more lines (taskvet check --json shows all)"] if more else []), "```"]
+    for name, text in suggested_files(report).items():
+        lines += ["", f"## Suggested tests: {name}", "", SUGGESTED, "", "```python", text.rstrip("\n"), "```"]
     return "\n".join(lines) + "\n"
+
+
+SUGGESTED = "Each test passed with the reference solution and failed with the wrong solutions named above it."
+
+
+def suggested_files(report: Report) -> dict[str, str]:
+    """The files with the tests that taskvet suggests for the task, by name."""
+    return {name: text for check in report.all_checks for name, text in check.test_files.items()}
+
+
+def write_tests(reports: list[Report], folder: str) -> None:
+    """Write the files with the suggested tests, and say on stderr which."""
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    written = 0
+    for report in reports:
+        tests = {(t.file, t.name) for check in report.all_checks for t in check.tests}
+        for name, text in suggested_files(report).items():
+            (out / name).write_text(text)
+            count = sum(file == name for file, _ in tests)
+            print(f"taskvet: wrote {out / name} ({count} test{'' if count == 1 else 's'})", file=sys.stderr)
+            written += 1
+    if not written:
+        print("taskvet: no tests to suggest: no survivor was shown wrong by an input that a test can use", file=sys.stderr)
 
 
 MARKDOWN_DETAILS = 40
@@ -224,6 +255,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     check.add_argument(
         "--report", metavar="DIR", help="also write a short Markdown report for each task into this folder"
+    )
+    check.add_argument(
+        "--suggest-tests",
+        metavar="DIR",
+        help="write a test for each surviving wrong solution shown giving a wrong result, into this folder "
+        "(Python tests only; each passed with the reference and failed with the wrong solution)",
     )
     check.add_argument(
         "--step",
@@ -295,6 +332,9 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
+    if args.suggest_tests and args.no_proof:
+        print("taskvet: --suggest-tests writes tests from the inputs that show the survivors, so it can't go with --no-proof", file=sys.stderr)
+        return 2
     reports, invalid = [], False
     for path in args.tasks:
         try:
@@ -309,6 +349,7 @@ def _check(args: argparse.Namespace) -> int:
                     not args.no_proof,
                     args.step,
                     _print_finished_step,
+                    bool(args.suggest_tests),
                 )
             )
         except (TaskError, ValueError) as e:
@@ -320,6 +361,8 @@ def _check(args: argparse.Namespace) -> int:
 
     if args.report and reports:
         write_reports(reports, args.report)
+    if args.suggest_tests and reports:
+        write_tests(reports, args.suggest_tests)
     if args.json:
         print(json.dumps([report_to_dict(r) for r in reports], indent=2))
     elif reports and args.short:

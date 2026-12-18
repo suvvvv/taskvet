@@ -40,6 +40,7 @@ class Version:
     key: str
     code: str  # the whole test function
     statement: str = ""  # the changed line
+    value: str = ""  # the new value, as code
 
 
 @dataclass
@@ -99,8 +100,8 @@ def make_plan(tests: dict[str, str], sources: Iterable[Source]) -> Plan:
             fixtures = [a.arg for a in function.args.args][1 if owner else 0 :]
             control = Version(f"{number}", ast.unparse(function))
             test = VariedTest(len(plan.files), function.name, owner, fixtures, control)
-            for i, (code, statement) in enumerate(_versions(function, values), 1):
-                test.versions.append(Version(f"{number}.{i}", code, statement))
+            for i, (code, statement, value) in enumerate(_versions(function, values), 1):
+                test.versions.append(Version(f"{number}.{i}", code, statement, value))
             if test.versions:
                 plan.tests.append(test)
         plan.files.append((path, text))
@@ -370,8 +371,8 @@ def _role(function: ast.AST, path: tuple) -> tuple:
     return role
 
 
-def _versions(function: ast.AST, values: _Values) -> Iterable[tuple[str, str]]:
-    """(code, changed statement) for the function with one value changed, each way once."""
+def _versions(function: ast.AST, values: _Values) -> Iterable[tuple[str, str, str]]:
+    """(code, changed statement, new value) for the function with one value changed, each way once."""
     seen = {ast.unparse(function)}
     for path in _sites(function):
         for new in values.others(function, path):
@@ -385,7 +386,7 @@ def _versions(function: ast.AST, values: _Values) -> Iterable[tuple[str, str]]:
             code = ast.unparse(ast.fix_missing_locations(changed))
             if code not in seen:
                 seen.add(code)
-                yield code, _statement(changed, path)
+                yield code, _statement(changed, path), ast.unparse(new)
 
 
 def _sites(function: ast.AST) -> list[tuple]:

@@ -175,6 +175,42 @@ If no input tells them apart, the report says `not shown wrong by inputs made fr
 
 Every run starts from a fresh copy of the task, so runs can't affect each other.
 
+### The missing test, written for you
+
+With `--suggest-tests DIR`, taskvet writes that missing test. For each input that shows a survivor wrong, it takes the test the input came from, with the changed value, and checks what the reference solution returns there: `==` for a value, `is` for `True`, `False` and `None`, `pytest.approx` for numbers with a fraction, `pytest.raises` for an error, and `repr()` for an object that isn't a plain value. Checks after the one that shows the difference are left out.
+
+Before it keeps a test, taskvet runs it with the reference solution, where it must pass, and with the wrong version, where it must fail, in the same place as the task's tests (for a Harbor task, in its container). Tests that don't do both are dropped, and the report says why. If one input shows several survivors, there is one test, and it names them all. For the weak-boundary example:
+
+```
+$ taskvet check examples/weak-boundary-test --suggest-tests suggested/
+taskvet: wrote suggested/test_taskvet_grade_weak_boundary_test.py (1 test)
+...
+           not caught: grading.py:3: `>=` -> `>`, `50` -> `51`  [a7e3b466]
+               if score >= 50:
+               shown wrong by: grade(50)  (from test_high_score_passes)
+                   reference: 'pass'
+                   with `>=` -> `>`: 'fail'
+               suggested test: test_taskvet_grade_weak_boundary_test.py::test_high_score_passes_with_50
+```
+
+```python
+# Tests that taskvet 0.18.0 suggests, made from tests/test_grading.py: put this file in the same folder.
+# Each one passed with the reference solution and failed with the wrong solutions named above it,
+# which pass the task's own tests. Check them against the instructions before you keep them.
+
+from grading import grade
+
+
+# catches: grading.py:3 50 -> 51 (taskvet [a7e3b466])
+# catches: grading.py:3 >= -> > (taskvet [a7e3b466])
+def test_high_score_passes_with_50():
+    assert grade(50) == 'pass'
+```
+
+There is one file per task (per step, for a multi-step task), with what the tests need from the file they were made from: its imports, helpers and fixtures, and its class if the test is in one. `--json` and `--report` include the tests too. A test is only as right as the reference solution, so read each one against the instructions before you add it.
+
+Like the inputs, this works only with Python tests so far. If pytest isn't where the tests run, taskvet calls each test function itself. A test can't be written when the test it comes from checks values in a loop or a branch.
+
 ### Marking a warning as checked
 
 Some warnings are harmless: the change can't affect anything the instructions ask for. To stop seeing one each time you run taskvet, put its id (the `[a7e3b466]` after the line number) in a file named `taskvet-checked.txt` in the task's folder, one per line. Anything after the id, and lines starting with `#`, are ignored, so you can say why:
@@ -205,7 +241,7 @@ taskvet: users-unfinished-fix (2 answers, 21 inputs made from the tests)
 A difference isn't always a mistake: compare each one with the instructions.
 ```
 
-taskvet takes the task's own tests, changes one value at a time, and compares what the test would have checked. Values come from small changes, from the solution and from the other tests.
+taskvet takes the task's own tests, changes one value at a time, and compares what the test would have checked. Values come from small changes, from the solution and from the other tests. A string can also lose a part that the solution looks for: `"Bearer k1"` becomes `"k1"` when the solution checks for `"bearer "`.
 
 It can't find everything. It only changes values that are already in a test, one at a time, so it misses mistakes that need a new combination, such as two options that share a name. Some values it tries are ones the instructions say nothing about. For those cases, and for tests in other languages, write a few small scripts that use the solution and print what it does, and pass their folder:
 
@@ -443,6 +479,7 @@ taskvet check path/to/task --json           # machine-readable report
 taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
 taskvet check tasks/* --short                # one line per task: its verdict and where the problems are
 taskvet check path/to/task --no-proof       # don't look for inputs that show each survivor is wrong (faster)
+taskvet check path/to/task --suggest-tests DIR   # write a test for each survivor shown wrong, into DIR (Python tests)
 taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several (or all)
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
 taskvet check path/to/task --step 2         # check only this step of a multi-step task (a name or a number)
