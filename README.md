@@ -20,7 +20,7 @@ taskvet checks the tasks used to train and score AI coding agents. It runs each 
 | checkhound (prompt injection) | Unsafe fixes still scored "safe", for example an API-key check that accepts an empty header | Fixed the same day ([report](https://github.com/harbor-framework/harbor-datasets/pull/352#issuecomment-7587269863)) |
 | swe-task-bench | Planted bugs survived in 5 of 16 tasks. After new tests, 4 saved AI attempts flipped from "resolved" to failed | Fixed, [credits taskvet](https://github.com/Rashed-AlAmin/swe-task-bench#test-strength-audit-taskvet) |
 
-Every finding was reported to the benchmark's maintainers with a way to reproduce it.
+Every finding was reported to the benchmark's maintainers with a way to reproduce it. A write-up of this month's findings, grouped by the pattern behind them: [What passes that shouldn't (December 2026)](studies/what-passes-2026-12.md).
 
 ### One team's review, end to end
 
@@ -247,7 +247,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: suvvvv/taskvet@v0.17.0
+      - uses: suvvvv/taskvet@v0.18.0
         with:
           tasks: tasks/*
           changed-only: true  # check only the tasks this pull request changes
