@@ -67,6 +67,23 @@ def _step_header(report: Report, step) -> str:
     return f"step {step.number} of {len(report.task.steps)}: {step.name}"
 
 
+def format_step(report: Report, step) -> list[str]:
+    """One step's header, notes and checks, as format_report shows them."""
+    lines = [_step_header(report, step), *(f"note: {note}" for note in step.notes)]
+    for check in step.checks:
+        lines.append(f"  {SYMBOLS[check.status]} {check.status.value:<4}  {check.name}: {check.summary}")
+        lines += [f"           {d}" for d in check.details]
+    return lines
+
+
+def _print_finished_step(report: Report) -> None:
+    """Print a step as soon as it's checked, on stderr, so a run that stops early keeps it. The full report still
+    goes to stdout at the end."""
+    _show("")
+    print("\n".join([f"taskvet: {report.task.name}: finished", *format_step(report, report.steps[-1]), ""]),
+          file=sys.stderr, flush=True)
+
+
 def format_report(report: Report) -> str:
     lines = [f"taskvet: {report.task.name} ({report.runs} runs per variant)"]
     lines += [f"note: {note}" for note in getattr(report.task, "notes", ())] + [""]
@@ -291,6 +308,7 @@ def _check(args: argparse.Namespace) -> int:
                     args.jobs,
                     not args.no_proof,
                     args.step,
+                    _print_finished_step,
                 )
             )
         except (TaskError, ValueError) as e:

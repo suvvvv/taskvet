@@ -211,6 +211,19 @@ def test_a_step_starts_after_the_setup_solutions_and_tests_of_the_ones_before(tm
 
 
 @needs_docker
+def test_each_step_is_printed_as_soon_as_it_is_checked(tmp_path, capsys):
+    # So a run that is stopped part way (out of disk, a time limit) still shows the steps it finished
+    make_steps(tmp_path, {"one": ("touch one", "[ -e one ]"), "two": ("touch two", "[ -e two ]")})
+    finished = []
+    vet(load_task(str(tmp_path)), runs=1, mutants=0, on_step=lambda report: finished.append([s.name for s in report.steps]))
+    assert finished == [["one"], ["one", "two"]]
+    assert main(["check", str(tmp_path), "--runs", "1", "--mutants", "0"]) == 0
+    err = capsys.readouterr().err
+    assert err.count(": finished\n") == 2
+    assert err.index("step 1 of 2: one") < err.index("step 2 of 2: two")
+
+
+@needs_docker
 def test_steps_after_a_failing_reference_are_not_checked(tmp_path, capsys):
     make_steps(tmp_path, {"one": ("true", "[ -e one ]"), "two": ("touch two", "[ -e two ]"), "three": ("true", "true")})
     assert main(["check", str(tmp_path), "--runs", "1", "--mutants", "0"]) == 1

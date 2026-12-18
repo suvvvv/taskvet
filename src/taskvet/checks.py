@@ -75,6 +75,7 @@ def vet(
     jobs: int | None = None,
     proof: bool = True,
     steps: Sequence[str] = (),
+    on_step: Callable[[Report], None] | None = None,
 ) -> Report:
     """Run every check on the task.
 
@@ -83,7 +84,8 @@ def vet(
     tested at the same time (by default, what the machine can take). With ``proof``, taskvet looks for an input
     that shows each surviving wrong solution giving a wrong result.
 
-    A multi-step task is checked step by step: only the ``steps`` named (by name or number), or all of them.
+    A multi-step task is checked step by step: only the ``steps`` named (by name or number), or all of them. After
+    each step, ``on_step`` gets the report so far, so a run that stops early still shows the steps it finished.
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
@@ -91,7 +93,7 @@ def vet(
         raise ValueError("jobs must be at least 1")
     harbor = isinstance(task, HarborTask)
     if harbor and task.steps:
-        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps)
+        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps, on_step)
     if steps:
         raise TaskError(f"{task.root}: --step is only for multi-step Harbor tasks")
     if harbor:
@@ -138,6 +140,7 @@ def _vet_steps(
     jobs: int | None,
     proof: bool,
     wanted: Sequence[str],
+    on_step: Callable[[Report], None] | None = None,
 ) -> Report:
     """Check the chosen steps in order. Each starts where the reference solutions of the steps before it left off,
     so once a step can't be solved, the later ones aren't checked."""
@@ -164,10 +167,14 @@ def _vet_steps(
             if blocked:
                 reports.append(StepReport(step.step, number, [unreported or CheckResult(STEP_STARTS, Status.SKIP, blocked)]))
                 unreported = None
+                if on_step:
+                    on_step(Report(task, runs, [], list(reports)))
                 continue
             with HarborRunner(step, chain, start, chain.steps_before(step)) as runner:
                 checks = _checks(step, runner, runs, mutants, say, jobs, proof)
             reports.append(StepReport(step.step, number, checks, chain.step_notes.get(step.step, [])))
+            if on_step:
+                on_step(Report(task, runs, [], list(reports)))
             if any(c.name == REFERENCE_PASSES and c.status is Status.FAIL for c in checks):
                 blocked = f"not checked, because the reference solution of step {step.step} doesn't pass"
     return Report(task, runs, [], reports)
