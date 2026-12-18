@@ -8,6 +8,9 @@ taskvet checks the tasks used to train and score AI coding agents. It runs each 
 
 ## What it has found
 
+> "taskvet's report on our Echo suite found problems we hadn't seen, including a task that a correct fix couldn't pass, and we filed 10 issues from it."  
+> Meeru, [prospect](https://github.com/ARMeeru/prospect)
+
 | Benchmark | Finding | Status |
 |---|---|---|
 | [Aider polyglot](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md) (Python) | In at least 7 of 34 tasks, a wrong solution passes every test. One ranks three of a kind level with a straight | Published study |
