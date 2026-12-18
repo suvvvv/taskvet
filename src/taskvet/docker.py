@@ -58,8 +58,14 @@ def build(
     run("build", "--quiet", "--tag", tag, *options, str(context), timeout=timeout)
 
 
-def remove_image(tag: str) -> None:
-    subprocess.run(["docker", "rmi", "--force", tag], capture_output=True)
+def remove_image(name: str) -> None:
+    """Remove an image by its tag or id. Docker can keep an image whose container was only just removed, so an image
+    still there is tried once more."""
+    for _ in range(2):
+        subprocess.run(["docker", "rmi", "--force", name], capture_output=True)
+        if subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode != 0:
+            return
+        time.sleep(1)
 
 
 def tar_folder(folder: Path, replace: dict[str, str] | None = None, max_size: float = math.inf) -> bytes:
@@ -154,9 +160,9 @@ class Container:
         self.removed = True
         subprocess.run(["docker", "rm", "--force", "--volumes", self.id], capture_output=True)
 
-    def commit(self, tag: str) -> None:
-        """Save the container's files as an image."""
-        run("commit", self.id, tag)
+    def commit(self, tag: str) -> str:
+        """Save the container's files as an image, and return its id."""
+        return run("commit", self.id, tag).decode().strip()
 
     def set_network(self, online: bool) -> None:
         """Connect or disconnect a container that was started with a network."""

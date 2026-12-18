@@ -447,6 +447,7 @@ class HarborRunner:
         self.earlier = tuple(earlier)
         self._done: list[HarborTask] = []  # the steps start_step has set up
         self._last: str | None = None  # the image the last of them starts from
+        self._committed: list[str] = []  # the ids of the images start_step made
         self._replay = task.agent.composed  # whether each run has to set up the earlier steps itself
         self.step_notes: dict[str, list[str]] = {}
         self._solve_seconds = 0.0
@@ -473,12 +474,13 @@ class HarborRunner:
         return self
 
     def __exit__(self, *exc) -> None:
+        # Newest first: an image that another one was made from would only lose its name
+        for image in reversed(self._committed):
+            docker.remove_image(image)
+        self._committed, self._last = [], None
         for build in self._built:
             docker.remove_image(self._images.pop(build))
         self._built = []
-        if self._last:
-            docker.remove_image(self._last)
-            self._last = None
 
     def _build(self, build: compose.Build, timeout: float) -> str:
         if build not in self._images:
@@ -579,13 +581,11 @@ class HarborRunner:
                         f"`{shown}` is still running after the steps before this one. An image can't keep it running, "
                         "so each run of this step and later ones sets up the steps before it again"
                     )
-            old, self._last = self._last, None
-            if old:
-                docker.remove_image(old)
+            self._last = None
             if self._replay:
                 return None
             tag = f"taskvet-{uuid.uuid4().hex[:12]}"
-            container.commit(tag)
+            self._committed.append(container.commit(tag))
             self._last = tag
             return tag
 

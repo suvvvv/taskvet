@@ -222,20 +222,30 @@ def test_steps_after_a_failing_reference_are_not_checked(tmp_path, capsys):
 
 @needs_docker
 def test_a_step_that_cannot_start_fails_and_nothing_is_left_behind(tmp_path):
-    def on_docker():  # containers and images that belong to taskvet
-        listings = (["images", "-q", "taskvet-*"], ["ps", "-aq", "--filter", "label=taskvet"])
+    def on_docker():  # containers and images that belong to taskvet, also images with no name left
+        listings = (
+            ["images", "-q", "taskvet-*"],
+            ["images", "-aq", "--filter", "label=taskvet"],  # those made from a container keep its label
+            ["ps", "-aq", "--filter", "label=taskvet"],
+        )
         return [sorted(subprocess.run(["docker", *args], capture_output=True, text=True).stdout.split()) for args in listings]
 
     before = on_docker()
     make_steps(
         tmp_path / "setup",
-        {"one": ("touch one", "[ -e one ]"), "two": ("true", "true", {"setup.sh": "echo no disk; exit 4\n"}), "three": ("true", "true")},
+        {
+            "one": ("touch one", "[ -e one ]"),
+            "two": ("touch two", "[ -e two ]"),  # its image is made from step one's, and both must go
+            "three": ("true", "true", {"setup.sh": "echo no disk; exit 4\n"}),
+            "four": ("true", "true"),
+        },
     )
     report = vet(load_task(str(tmp_path / "setup")), runs=1, mutants=0)
-    [two], [three] = report.steps[1].checks, report.steps[2].checks
-    assert (two.name, two.status, two.summary) == (STARTS, Status.FAIL, "workdir/setup.sh of step two exited with code 4")
-    assert two.details == ["  no disk"]
-    assert (three.status, three.summary) == (Status.SKIP, "not checked, because step two fails")
+    assert report.steps[1].checks[1].status is Status.PASS  # step two's reference
+    [three], [four] = report.steps[2].checks, report.steps[3].checks
+    assert (three.name, three.status, three.summary) == (STARTS, Status.FAIL, "workdir/setup.sh of step three exited with code 4")
+    assert three.details == ["  no disk"]
+    assert (four.status, four.summary) == (Status.SKIP, "not checked, because step three fails")
 
     # An earlier step that isn't checked still has to work
     make_steps(tmp_path / "solve", {"one": ("exit 3", "true"), "two": ("true", "true")})
