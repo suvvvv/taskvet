@@ -25,6 +25,7 @@ SECONDS = 5  # how long one version of a test may take
 _MOST_CASES = 6  # of a parametrized test
 _FROM_SOLUTION = 6  # values in the solution to try in one place
 _FROM_TESTS = 25  # values that other tests have in the same place
+_WITHOUT = 3  # strings of the solution to leave out of a string in one place
 _RAISES = {"raises", "assertRaises", "assertRaisesRegex"}
 _ONE_VALUE = {"assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertIsInstance", "assertNotIsInstance"}
 # Other methods called assert... are the tests' own. They may accept several answers, so they are left to check
@@ -313,6 +314,7 @@ class _Values:
             elif isinstance(value, str):
                 values = [f" {value} ", value.swapcase(), value[:-1], value[1:], value + value[-1:], ""]
                 values += spread(self.solution[str], _FROM_SOLUTION)
+                values += spread(_without(value, self.solution[str]), _WITHOUT)
             else:
                 return []
             return [ast.parse(repr(v), mode="eval").body for v in dict.fromkeys(values)]
@@ -326,6 +328,18 @@ class _Values:
         items = node.elts
         lists = [items[1:], items[:-1], items[::-1], [*items, items[0]], []]
         return [ast.List(copy.deepcopy(new), ast.Load()) for new in lists]
+
+
+def _without(value: str, words: list[str]) -> list[str]:
+    """The value without a string that the solution looks for, in any case: "Bearer k1" without "bearer " is "k1"."""
+    found, lower = [], value.lower()
+    if len(lower) != len(value):  # a few letters change length, and then the place found would be wrong
+        return []
+    for word in words:
+        at = lower.find(word.lower()) if word.strip() and word != value else -1
+        if at >= 0:
+            found.append(value[:at] + value[at + len(word) :])
+    return found
 
 
 def _kind(node: ast.AST) -> tuple:

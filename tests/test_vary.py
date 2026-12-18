@@ -92,6 +92,12 @@ def test_values_in_the_solution_are_tried_with_their_neighbours():
     assert {"f(99)", "f(100)", "f(101)"} <= set(made)
 
 
+def test_a_string_can_lose_a_part_that_the_solution_looks_for():
+    made = statements("def test():\n    assert ok('Bearer k1')\n", "def ok(h):\n    return h.lower().startswith('bearer ')\n")
+    assert "ok('k1')" in made
+    assert "ok('Bearer k1')" not in made  # only changed versions
+
+
 def test_values_from_the_same_place_in_other_tests_are_tried():
     made = statements("def test_a():\n    assert f('cat', 'x')\n\ndef test_b():\n    assert f('dog', 'y')\n")
     assert "f('dog', 'x')" in made and "f('y', 'x')" not in made
