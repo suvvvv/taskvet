@@ -6,14 +6,14 @@ import hashlib
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
 from .compare import Proof, prove
-from .harbor import HarborRunner, HarborTask
+from .harbor import HarborRunner, HarborTask, StepFailed
 from .mutate import Mutant, control, mutants_of, read_instructions
 from .named import ignored_by_git
 from .parts import describe, parts_of
@@ -37,17 +37,34 @@ class CheckResult:
 
 
 @dataclass
+class StepReport:
+    """The checks of one step of a multi-step task."""
+
+    name: str
+    number: int  # from 1, among all the task's steps
+    checks: list[CheckResult]
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Report:
     task: Task | HarborTask
     runs: int
     checks: list[CheckResult]
+    steps: list[StepReport] = field(default_factory=list)  # a multi-step task's checks, step by step
+
+    @property
+    def all_checks(self) -> list[CheckResult]:
+        return self.checks + [check for step in self.steps for check in step.checks]
 
     @property
     def ok(self) -> bool:
-        return all(c.status is not Status.FAIL for c in self.checks)
+        return all(c.status is not Status.FAIL for c in self.all_checks)
 
 
 DEFAULT_MUTANTS = 20
+REFERENCE_PASSES = "Reference solution passes"
+STEP_STARTS = "Step can start"
 
 
 def vet(
@@ -57,6 +74,7 @@ def vet(
     progress: Callable[[str], None] = lambda step: None,
     jobs: int | None = None,
     proof: bool = True,
+    steps: Sequence[str] = (),
 ) -> Report:
     """Run every check on the task.
 
@@ -64,33 +82,95 @@ def vet(
     ``mutants`` of each; 0 skips both checks) and at least once per file these are in. Up to ``jobs`` of them are
     tested at the same time (by default, what the machine can take). With ``proof``, taskvet looks for an input
     that shows each surviving wrong solution giving a wrong result.
+
+    A multi-step task is checked step by step: only the ``steps`` named (by name or number), or all of them.
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
     if jobs is not None and jobs < 1:
         raise ValueError("jobs must be at least 1")
     harbor = isinstance(task, HarborTask)
+    if harbor and task.steps:
+        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps)
+    if steps:
+        raise TaskError(f"{task.root}: --step is only for multi-step Harbor tasks")
     if harbor:
         progress("building images")
     with HarborRunner(task) if harbor else LocalRunner(task) as runner:
-        results: dict[Variant, list[RunResult]] = {Variant.REFERENCE: [], Variant.BASELINE: []}
-        for variant, done in results.items():
-            for i in range(runs):
-                progress(f"{variant.value} run {i + 1} of {runs}")
-                done.append(runner.run(variant, i))
-        reference, baseline = results[Variant.REFERENCE], results[Variant.BASELINE]
-        checks = [
-            check_harbor_tests_hidden(task) if harbor else check_tests_hidden(task),
-            check_reference_passes(reference),
-            check_baseline_fails(baseline),
-            check_fail_to_pass(reference[0], baseline[0]),
-            check_stable(reference, baseline),
-            check_time(task, reference),
-            check_named_files(task, runner.named_files()),
-            *([check_solution_only_files(runner, reference[0], progress)] if harbor else []),
-            *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
-        ]
+        checks = _checks(task, runner, runs, mutants, progress, jobs, proof)
     return Report(task, runs, checks)
+
+
+def _checks(
+    task: Task | HarborTask,
+    runner: LocalRunner | HarborRunner,
+    runs: int,
+    mutants: int,
+    progress: Callable[[str], None],
+    jobs: int | None,
+    proof: bool,
+) -> list[CheckResult]:
+    harbor = isinstance(task, HarborTask)
+    results: dict[Variant, list[RunResult]] = {Variant.REFERENCE: [], Variant.BASELINE: []}
+    for variant, done in results.items():
+        for i in range(runs):
+            progress(f"{variant.value} run {i + 1} of {runs}")
+            done.append(runner.run(variant, i))
+    reference, baseline = results[Variant.REFERENCE], results[Variant.BASELINE]
+    return [
+        check_harbor_tests_hidden(task, runner.earlier) if harbor else check_tests_hidden(task),
+        check_reference_passes(reference),
+        check_baseline_fails(baseline),
+        check_fail_to_pass(reference[0], baseline[0]),
+        check_stable(reference, baseline),
+        check_time(task, reference),
+        check_named_files(task, runner.named_files()),
+        *([check_solution_only_files(runner, reference[0], progress)] if harbor else []),
+        *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof),
+    ]
+
+
+def _vet_steps(
+    task: HarborTask,
+    runs: int,
+    mutants: int,
+    progress: Callable[[str], None],
+    jobs: int | None,
+    proof: bool,
+    wanted: Sequence[str],
+) -> Report:
+    """Check the chosen steps in order. Each starts where the reference solutions of the steps before it left off,
+    so once a step can't be solved, the later ones aren't checked."""
+    chosen = task.select(wanted)
+    last = task.steps.index(chosen[-1])
+    reports = []
+    blocked = None  # why the later steps can't be checked
+    unreported = None  # a failure that no checked step shows yet
+    progress("building images")
+    with HarborRunner(task) as chain:
+        for number, step in enumerate(task.steps[: last + 1], 1):
+            def say(what: str, step: HarborTask = step) -> None:
+                progress(f"step {step.step}: {what}")
+
+            if not blocked:
+                say("setting up")
+                try:
+                    start = chain.start_step(step)
+                except StepFailed as e:
+                    blocked = f"not checked, because step {e.step} fails"
+                    unreported = CheckResult(STEP_STARTS, Status.FAIL, e.summary, e.details)
+            if step not in chosen:
+                continue
+            if blocked:
+                reports.append(StepReport(step.step, number, [unreported or CheckResult(STEP_STARTS, Status.SKIP, blocked)]))
+                unreported = None
+                continue
+            with HarborRunner(step, chain, start, chain.steps_before(step)) as runner:
+                checks = _checks(step, runner, runs, mutants, say, jobs, proof)
+            reports.append(StepReport(step.step, number, checks, chain.step_notes.get(step.step, [])))
+            if any(c.name == REFERENCE_PASSES and c.status is Status.FAIL for c in checks):
+                blocked = f"not checked, because the reference solution of step {step.step} doesn't pass"
+    return Report(task, runs, [], reports)
 
 
 def _files(root: Path) -> dict[str, Path]:
@@ -127,22 +207,23 @@ def check_tests_hidden(task: Task) -> CheckResult:
     return CheckResult(name, Status.PASS, "no hidden test is visible to the agent")
 
 
-def check_harbor_tests_hidden(task: HarborTask) -> CheckResult:
-    """Files in environment/ can end up in the agent's container, so tests and solution files must not be there."""
+def check_harbor_tests_hidden(task: HarborTask, earlier: Sequence[HarborTask] = ()) -> CheckResult:
+    """Files in environment/ can end up in the agent's container, so tests and solution files must not be there.
+    Nor in the workdir/ of a step or of the ``earlier`` steps: those files are copied into the container."""
     name = "Hidden tests are not in the starting repo"
     if not task.environment_dir.is_dir():
         return CheckResult(name, Status.SKIP, "the task uses a ready-made image, so there are no files to compare")
-    visible = {
-        path.read_bytes(): rel
-        for rel, path in _files(task.environment_dir).items()
-        if path.stat().st_size > 0 and path.name != "Dockerfile"
-    }
+    visible = {}
+    for folder in (task.environment_dir, *(step.workdir for step in (*earlier, task) if step.workdir)):
+        for rel, path in _files(folder).items():
+            if path.stat().st_size > 0 and path.name != "Dockerfile":
+                visible.setdefault(path.read_bytes(), f"{folder.relative_to(task.root).as_posix()}/{rel}")
     leaks, shared = [], []
-    for folder in (task.tests_dir, task.solution_dir):
+    for folder in (*task.test_folders, task.solution_dir):
         for rel, path in _files(folder).items():
             if path.name == "Dockerfile" or path.read_bytes() not in visible:
                 continue
-            line = f"{folder.name}/{rel} is identical to environment/{visible[path.read_bytes()]}"
+            line = f"{folder.relative_to(task.root).as_posix()}/{rel} is identical to {visible[path.read_bytes()]}"
             is_test = path.name in ("test.sh", "solve.sh") or path.stem.startswith("test_") or path.stem.endswith("_test")
             (leaks if is_test else shared).append(line)
     if leaks:
@@ -162,7 +243,7 @@ def _tail(output: str, lines: int = 15) -> list[str]:
 
 
 def check_reference_passes(reference: list[RunResult]) -> CheckResult:
-    name = "Reference solution passes"
+    name = REFERENCE_PASSES
     first = reference[0]
     if first.timed_out:
         return CheckResult(name, Status.FAIL, f"timed out after {first.duration:.1f}s", _tail(first.output))

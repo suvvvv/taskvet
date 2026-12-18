@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[task]
+name = "taskvet/harbor-multi-step"
+
+[agent]
+timeout_sec = 60
+
+[environment]
+network_mode = "no-network"
+
+[[steps]]
+name = "tax"
+
+[[steps]]
+name = "discount"

@@ -332,6 +332,41 @@ A task can have more services, such as a database or an API, in `environment/doc
 
 If `solve.sh` edits code and also restarts a service that runs it, some bugs are planted after that restart, and the service won't have them. Check those survivors by hand.
 
+### Multi-step tasks
+
+A multi-step task lists `[[steps]]` in task.toml, and each step has a folder in `steps/` with its own `instruction.md`, `solution/`, `tests/` and, optionally, `workdir/`. Harbor runs the steps one after another in the same container.
+
+taskvet checks each step as a task of its own, starting where the steps before it left off. For each earlier step, in order, that is Harbor's step setup (the `workdir/` files and `setup.sh`), the reference solution and, if the tests run in the agent's container, the tests. Then comes the step's own setup. So the unchanged repo of step 2 already has step 1's solution in it.
+
+```
+$ taskvet check examples/harbor-multi-step --step 2
+taskvet: taskvet/harbor-multi-step (3 runs per variant)
+
+step 2 of 2: discount
+  ✓ PASS  Hidden tests are not in the starting repo: no test or solution file is in environment/
+  ✓ PASS  Reference solution passes: 4 tests pass with the reference solution
+  ✓ PASS  Tests fail without the solution: the unchanged repo fails the tests
+  ✓ PASS  Tests check the change (fail -> pass): 3 test(s) go from failing to passing
+           fail -> pass: test_discount.py::test_large_order_gets_the_discount
+           fail -> pass: test_discount.py::test_small_order_pays_in_full
+           fail -> pass: test_discount.py::test_unknown_code_changes_nothing
+           1 test(s) pass both before and after (regression guards)
+  ...
+  ! WARN  Tests catch small bugs in the solution: 9 of 11 planted bugs caught; 2 of the 2 missed shown to give a wrong result
+           not caught: /app/shop/prices.py:20: `<` -> `<=`, `5000` -> `5001`  [d8ccd9ed]
+               if percent is None or amount < 5000:
+               shown wrong by: discounted(5000, 'SAVE10')  (from test_large_order_gets_the_discount)
+  ...
+```
+
+The test of step 1's `with_tax` passes before and after, because step 1's solution is already there. No test uses an order of exactly 5000.
+
+Without `--step`, every step is checked. `--step` takes names or numbers, more than once or as a list (`--step 1,discount`). The steps before the chosen ones still run, to set up the state.
+
+The state each step starts from is kept as an image, so the earlier steps don't run again for every run. An image can't keep a process running, though. If an earlier step leaves one, or the environment has several containers, each run sets up the earlier steps again, which is slower. If a step's reference solution fails, the later steps are not checked.
+
+A step's tests get the step's own `timeout_sec`, or 600 seconds. As in Harbor, the one in `[verifier]` doesn't apply to steps.
+
 ### Safety
 
 The task's code only runs in containers. No host folder is mounted, and a task can't read your environment variables unless you name them with `--env NAME`.
@@ -342,7 +377,7 @@ Containers can use the network unless the task turns it off, and Docker is not a
 
 ### Not supported yet
 
-Multi-step tasks, GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code.
+GPUs, Windows, `.harborignore`, and enforcing a network allowlist (taskvet tells you when a task has one). Bugs are planted only in Python code. `taskvet compare` doesn't take multi-step tasks yet.
 
 ## SWE-bench-style tasks, without Docker
 
@@ -407,6 +442,7 @@ taskvet check tasks/* --short                # one line per task: its verdict an
 taskvet check path/to/task --no-proof       # don't look for inputs that show each survivor is wrong (faster)
 taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several (or all)
 taskvet check path/to/task --env API_KEY    # let a Harbor task read this variable
+taskvet check path/to/task --step 2         # check only this step of a multi-step task (a name or a number)
 
 taskvet compare path/to/task --answers DIR             # which passing answers are different?
 taskvet compare path/to/task --answers DIR --try DIR   # compare them on your own scripts
@@ -421,7 +457,6 @@ The [`examples/`](https://github.com/suvvvv/taskvet/tree/main/examples) folder h
 
 ## Roadmap
 
-- Harbor: multi-step tasks
 - Run the tests with networking off, to catch tests that need the internet
 - Leak checks for the task prompt, not only the repo
 - Inputs for `compare` that combine values, and from tests in other languages

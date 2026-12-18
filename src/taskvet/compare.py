@@ -171,6 +171,8 @@ def compare(
     if jobs is not None and jobs < 1:
         raise ValueError("jobs must be at least 1")
     harbor = isinstance(task, HarborTask)
+    if harbor and task.steps:
+        raise TaskError(f"{task.root}: taskvet compare doesn't support multi-step tasks yet")
     if harbor:
         progress("building images")
     with (

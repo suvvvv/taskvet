@@ -15,6 +15,12 @@ An environment with a docker-compose.yaml has more containers, such as a databas
 They are started fresh for every run too. See compose.py.
 
 BenchFlow's task.md format (SkillsBench) is the same thing laid out differently: see taskmd.py.
+
+A multi-step task lists ``[[steps]]`` in task.toml and has a folder for each in steps/,
+with its own instruction.md, solution/, tests/ and, optionally, workdir/. Harbor runs
+the steps one after another in the same container. taskvet checks each step as a task
+of its own (see ``HarborTask.steps``) that starts where the earlier steps' reference
+solutions left off (see ``HarborRunner.start_step``).
 """
 
 from __future__ import annotations
@@ -26,9 +32,10 @@ import re
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from . import compose, docker, taskmd
@@ -119,6 +126,11 @@ class HarborTask:
     solution_folder: str = "solution"  # oracle/ in BenchFlow's task.md format
     tests_folder: str = "tests"  # verifier/ in BenchFlow's task.md format
     instructions_file: str = "instruction.md"
+    steps: tuple["HarborTask", ...] = ()  # a multi-step task's steps, in order, each checked as a task of its own
+    step: str | None = None  # the name of the step this is, in one of those
+    workdir: Path | None = None  # a step's workdir/, copied into the working directory when the step starts
+    step_health: HealthCheck | None = None  # a step's own health check, after its setup
+    shared_tests: Path | None = None  # the task's tests/, which go into /tests before a step's own tests
 
     @property
     def environment_dir(self) -> Path:
@@ -131,6 +143,24 @@ class HarborTask:
     @property
     def tests_dir(self) -> Path:
         return self.root / self.tests_folder
+
+    @property
+    def test_folders(self) -> tuple[Path, ...]:
+        """Where the tests come from, in the order they are copied into the container."""
+        return (*([self.shared_tests] if self.shared_tests else []), self.tests_dir)
+
+    def select(self, wanted: Sequence[str]) -> list["HarborTask"]:
+        """The steps named in ``wanted`` (names or numbers from 1, alone or in comma lists), in order; all if none."""
+        names = [step.step for step in self.steps]
+        chosen = set()
+        for word in (w.strip() for item in wanted for w in item.split(",")):
+            if word in names:
+                chosen.add(word)
+            elif word.isdigit() and 1 <= int(word) <= len(names):
+                chosen.add(names[int(word) - 1])
+            elif word:
+                raise TaskError(f"{self.root} has no step {word!r} (its steps: {', '.join(names)})")
+        return [step for step in self.steps if step.step in chosen or not chosen]
 
     @property
     def solution_mount(self) -> str:
@@ -164,16 +194,20 @@ class HarborTask:
         agent, verifier = config.get("agent", {}), config.get("verifier", {})
         environment = config.get("environment", {})
         own_environment = verifier.get("environment")
-        if config.get("steps"):
-            raise unsupported("multi-step tasks are")
-        for settings in (environment, own_environment or {}):
+        steps = config.get("steps") or []
+        if steps and taskmd.is_task_md(root):
+            raise unsupported("multi-step tasks in task.md are")
+        step_environments = [(s.get("verifier") or {}).get("environment") for s in steps if isinstance(s, dict)]
+        for settings in (environment, own_environment, *step_environments):
+            settings = settings or {}
             if str(settings.get("os", "linux")).lower() != "linux":
                 raise unsupported("Windows tasks are")
             if settings.get("gpus") or settings.get("tpu"):
                 raise unsupported("GPU and TPU tasks are")
-        for script in (f"{solution_folder}/solve.sh", f"{tests_folder}/test.sh"):
-            if not (root / script).is_file():
-                raise TaskError(f"{root} has no {script}")
+        if not steps:
+            for script in (f"{solution_folder}/solve.sh", f"{tests_folder}/test.sh"):
+                if not (root / script).is_file():
+                    raise TaskError(f"{root} has no {script}")
 
         def resolve(values: dict) -> dict[str, str]:
             return {key: _resolve(root, str(value), allowed_env) for key, value in values.items()}
@@ -182,14 +216,14 @@ class HarborTask:
 
         def online(*modes: str | None) -> bool:
             mode = next(m for m in modes if m is not None)
-            if mode == "allowlist" and not notes:
+            if mode == "allowlist" and "the network allowlist" not in " ".join(notes):
                 notes.append("the network allowlist is not enforced: containers get full network access")
             return mode != "no-network"
 
         def box(settings: dict, image: str | None, context: Path) -> Box:
             composed = (context / compose.FILE).is_file()
             if image is None and not composed and not (context / "Dockerfile").is_file():
-                raise TaskError(f"{root}: no docker_image, and no Dockerfile in {context.name}/")
+                raise TaskError(f"{root}: no docker_image, and no Dockerfile in {context.relative_to(root).as_posix()}/")
             options = {
                 "env": resolve(settings.get("env", {})),
                 "workdir": settings.get("workdir"),
@@ -213,57 +247,137 @@ class HarborTask:
 
         agent_image = environment.get("docker_image")
         agent_box = box(environment, agent_image, root / "environment")
+        base = "public" if agent_box.online else "no-network"
 
         mode = verifier.get("environment_mode") or ("shared" if own_environment is None else "separate")
         if mode == "shared" and own_environment is not None:
             raise TaskError(f'{config_path}: environment_mode = "shared" conflicts with [verifier.environment]')
-        verifier_box, tests_in_image = None, False
-        if mode == "separate":
-            settings = environment if own_environment is None else own_environment
-            image = (own_environment or {}).get("docker_image")
-            tests_in_image = bool(image) or any((root / tests_folder / f).is_file() for f in ("Dockerfile", compose.FILE))
-            if tests_in_image:
-                verifier_box = box(settings, image, root / tests_folder)
-            else:
-                verifier_box = box(settings, agent_image, root / "environment")
 
-        artifacts = [Artifact("/logs/artifacts")]
-        for item in config.get("artifacts", []):
-            item = {"source": item} if isinstance(item, str) else item
-            service = item.get("service") or compose.MAIN
-            artifacts.append(Artifact(item["source"].rstrip("/"), tuple(item.get("exclude", ())), service))
-        hooks = [
-            Hook(h["command"], h.get("service") or compose.MAIN, float(h.get("timeout_sec", 60)), _text(h.get("user")))
-            for h in verifier.get("collect", [])
-        ]
-        for item in (*artifacts, *hooks):
-            if item.service != compose.MAIN and not agent_box.composed:
-                raise TaskError(f"{config_path} uses the service {item.service}, but there is no {compose.FILE}")
+        def verification(step_verifier: dict, step_tests: Path | None) -> tuple[Box | None, bool]:
+            """The verifier's environment (None: the agent's) and whether the tests come in its image. A step's own
+            settings come first, then the task's, as in Harbor."""
+            step_environment = step_verifier.get("environment")
+            step_mode = step_verifier.get("environment_mode") or ("separate" if step_environment is not None else None)
+            if step_mode == "shared" and step_environment is not None:
+                raise TaskError(f'{config_path}: environment_mode = "shared" conflicts with [steps.verifier.environment]')
+            if (step_mode or mode) == "shared":
+                return None, False
+            settings = next(e for e in (step_environment, own_environment, environment) if e is not None)
+            candidates = [(step_environment, step_tests)] if step_tests else []
+            for own, folder in (*candidates, (own_environment, root / tests_folder)):
+                image = (own or {}).get("docker_image")
+                if image or any((folder / f).is_file() for f in ("Dockerfile", compose.FILE)):
+                    return box(settings, image, folder), True
+            return box(settings, agent_image, root / "environment"), False
 
-        base = "public" if agent_box.online else "no-network"
+        def artifacts_of(items: list) -> list[Artifact]:
+            found = []
+            for item in items:
+                item = {"source": item} if isinstance(item, str) else item
+                service = item.get("service") or compose.MAIN
+                found.append(Artifact(item["source"].rstrip("/"), tuple(item.get("exclude", ())), service))
+            return found
+
+        def hooks_of(items: list) -> list[Hook]:
+            return [
+                Hook(h["command"], h.get("service") or compose.MAIN, float(h.get("timeout_sec", 60)), _text(h.get("user")))
+                for h in items
+            ]
+
+        def checked(artifacts: list[Artifact], hooks: list[Hook]) -> tuple[tuple[Artifact, ...], tuple[Hook, ...]]:
+            for item in (*artifacts, *hooks):
+                if item.service != compose.MAIN and not agent_box.composed:
+                    raise TaskError(f"{config_path} uses the service {item.service}, but there is no {compose.FILE}")
+            return tuple(artifacts), tuple(hooks)
+
+        verifier_box, tests_in_image = verification({}, None)
+        artifacts, hooks = checked(
+            [Artifact("/logs/artifacts"), *artifacts_of(config.get("artifacts", []))], hooks_of(verifier.get("collect", []))
+        )
         verify_base = base if verifier_box is None else ("public" if verifier_box.online else "no-network")
-        return cls(
+        task = cls(
             root=root,
             name=config.get("task", {}).get("name") or root.name,
             timeout_seconds=float(verifier.get("timeout_sec", 600)),
             solve_timeout=config.get("solution", {}).get("timeout_sec") or agent.get("timeout_sec"),
             agent=agent_box,
-            verifier=verifier_box,
+            verifier=None if steps else verifier_box,
             tests_in_image=tests_in_image,
-            artifacts=tuple(artifacts),
-            hooks=tuple(hooks),
+            artifacts=artifacts,
+            hooks=hooks,
             solve_online=online(agent.get("network_mode"), base),
             verify_online=online(verifier.get("network_mode"), verify_base),
             solve_user=_text(agent.get("user")),
             verify_user=_text(verifier.get("user")),
             solve_env={"DEBIAN_FRONTEND": "noninteractive", **resolve(config.get("solution", {}).get("env", {}))},
             verify_env=resolve(verifier.get("env", {})),
-            notes=tuple(notes),
             metric=metric,
             solution_folder=solution_folder,
             tests_folder=tests_folder,
             instructions_file=instructions_file,
         )
+        if not steps:
+            return replace(task, notes=tuple(notes))
+
+        def step_task(settings: dict) -> HarborTask:
+            if not isinstance(settings, dict) or not isinstance(settings.get("name"), str):
+                raise TaskError(f"{config_path}: each [[steps]] needs a name")
+            name = settings["name"]
+            folder = root / "steps" / name
+            if name in (".", "..") or "/" in name or "\\" in name or not (folder / "instruction.md").is_file():
+                raise TaskError(f"{root}: step {name!r} needs steps/{name}/instruction.md")
+            here = f"steps/{name}"
+            own_solution = (folder / "solution").is_dir()
+            solution = f"{here}/solution" if own_solution else "solution"
+            if not (root / solution / "solve.sh").is_file():
+                raise TaskError(f"{root} has no {here}/solution/solve.sh" + ("" if own_solution else " or solution/solve.sh"))
+            own_tests = (folder / "tests").is_dir()
+            tests = f"{here}/tests" if own_tests else "tests"
+            if not (folder / "tests" / "test.sh").is_file() and not (root / "tests" / "test.sh").is_file():
+                raise TaskError(f"{root} has no {here}/tests/test.sh or tests/test.sh")
+            step_agent, step_verifier = settings.get("agent") or {}, settings.get("verifier") or {}
+            own_box, own_in_image = verification(step_verifier, folder / "tests")
+            step_artifacts, step_hooks = checked(
+                [*artifacts, *artifacts_of(settings.get("artifacts", []))],
+                [*hooks, *hooks_of(step_verifier.get("collect", []))],
+            )
+            step_verify_base = base if own_box is None else ("public" if own_box.online else "no-network")
+            try:
+                health = HealthCheck(**settings["healthcheck"]) if settings.get("healthcheck") else None
+            except TypeError:
+                raise TaskError(f"{config_path}: the healthcheck of step {name} is not valid") from None
+            return replace(
+                task,
+                name=f"{task.name}, step {name}",
+                # Harbor gives a step's verifier 600 seconds unless the step says otherwise: [verifier]'s own
+                # timeout_sec doesn't carry over (StepConfig's verifier has its own default)
+                timeout_seconds=float(step_verifier.get("timeout_sec", 600)),
+                solve_timeout=step_agent.get("timeout_sec") or task.solve_timeout,
+                verifier=own_box,
+                tests_in_image=own_in_image,
+                artifacts=step_artifacts,
+                hooks=step_hooks,
+                solve_online=online(step_agent.get("network_mode"), agent.get("network_mode"), base),
+                verify_online=online(step_verifier.get("network_mode"), verifier.get("network_mode"), step_verify_base),
+                solve_user=_text(step_agent.get("user", agent.get("user"))),
+                verify_user=_text(step_verifier.get("user", verifier.get("user"))),
+                verify_env={**task.verify_env, **resolve(step_verifier.get("env", {}))},
+                solution_folder=solution,
+                tests_folder=tests,
+                instructions_file=f"{here}/instruction.md",
+                step=name,
+                workdir=folder / "workdir" if (folder / "workdir").is_dir() else None,
+                step_health=health,
+                shared_tests=root / "tests" if own_tests and (root / "tests").is_dir() else None,
+            )
+
+        step_tasks = tuple(step_task(settings) for settings in steps)
+        names = [step.step for step in step_tasks]
+        if len(set(names)) < len(names):
+            raise TaskError(f"{config_path}: two steps have the same name")
+        if agent_box.composed:
+            notes.append("the environment has several containers, so each run of a step sets up the steps before it again")
+        return replace(task, steps=step_tasks, notes=tuple(notes))
 
 
 def _text(value) -> str | None:
@@ -300,13 +414,41 @@ def _resolve(root: Path, value: str, allowed: tuple[str, ...]) -> str:
     raise TaskError(f"{root} needs the environment variable {name}: set it and pass --env {name}")
 
 
-class HarborRunner:
-    """Runs a Harbor task. Builds its images on entry and removes them on exit."""
+class StepFailed(Exception):
+    """A step can't start, because an earlier step's reference solution or this step's setup didn't work."""
 
-    def __init__(self, task: HarborTask):
+    def __init__(self, step: str, summary: str, output: str = ""):
+        super().__init__(summary)
+        self.step, self.summary = step, summary
+        self.details = ["  " + line for line in output.strip().splitlines()[-15:]]
+
+
+class HarborRunner:
+    """Runs a Harbor task. Builds its images on entry and removes them on exit.
+
+    For a multi-step task, one runner for the whole task makes the state each step starts from
+    (``start_step``), and a runner for each step, made with ``parent`` and ``start``, runs that step.
+    """
+
+    def __init__(
+        self,
+        task: HarborTask,
+        parent: "HarborRunner | None" = None,
+        start: str | None = None,
+        earlier: Sequence[HarborTask] = (),
+    ):
+        """``start``: the image a step starts from. Without one, each run of a step sets up the ``earlier`` steps
+        and then this one itself."""
         self.task = task
-        self._images: dict[compose.Build, str] = {}
-        self._projects: dict[int, dict] = {}  # checked compose files, by the id of their Box
+        self._images: dict[compose.Build, str] = parent._images if parent else {}  # shared with the parent
+        self._projects: dict[int, dict] = parent._projects if parent else {}  # checked compose files, by the id of their Box
+        self._built: list[compose.Build] = []  # the images this runner built, and removes
+        self._start_image = start
+        self.earlier = tuple(earlier)
+        self._done: list[HarborTask] = []  # the steps start_step has set up
+        self._last: str | None = None  # the image the last of them starts from
+        self._replay = task.agent.composed  # whether each run has to set up the earlier steps itself
+        self.step_notes: dict[str, list[str]] = {}
         self._solve_seconds = 0.0
         self._sources: list[Source] = []
         self._test_files: dict[str, str] = {}
@@ -321,9 +463,9 @@ class HarborRunner:
         self.capacity = min(4, max(1, int(self._cpus / needed)))  # runs at the same time
         try:
             for box in filter(None, (self.task.agent, self.task.verifier)):
-                if box.composed:
+                if box.composed and id(box) not in self._projects:
                     self._projects[id(box)] = self._prepare(box)
-                elif box.image is None:
+                elif box.image is None and not box.composed:
                     self._build(_dockerfile(box), box.build_timeout)
         except BaseException:
             self.__exit__()
@@ -331,14 +473,19 @@ class HarborRunner:
         return self
 
     def __exit__(self, *exc) -> None:
-        for tag in self._images.values():
-            docker.remove_image(tag)
+        for build in self._built:
+            docker.remove_image(self._images.pop(build))
+        self._built = []
+        if self._last:
+            docker.remove_image(self._last)
+            self._last = None
 
     def _build(self, build: compose.Build, timeout: float) -> str:
         if build not in self._images:
             tag = f"taskvet-{uuid.uuid4().hex[:12]}"
             docker.build(build.context, tag, timeout, dockerfile=build.dockerfile, target=build.target, args=build.args)
             self._images[build] = tag
+            self._built.append(build)
         return self._images[build]
 
     def _prepare(self, box: Box) -> dict:
@@ -351,8 +498,9 @@ class HarborRunner:
         images = {service: self._build(build, box.build_timeout) for service, build in builds.items()}
         return compose.finish(project, images, host_cpus=self._cpus, **box.options)
 
-    def _start(self, box: Box, *phases: bool) -> docker.Container:
-        """Start an environment. ``phases``: whether it should be online in each phase that follows."""
+    def _start(self, box: Box, *phases: bool, image: str | None = None) -> docker.Container:
+        """Start an environment, from ``image`` if given. ``phases``: whether it should be online in each phase
+        that follows."""
         if box.composed:
             container = compose.Project(
                 self._projects[id(box)],
@@ -364,7 +512,7 @@ class HarborRunner:
             options = dict(box.options)
             if options["cpus"]:
                 options["cpus"] = min(options["cpus"], self._cpus)
-            image = box.image or self._images[_dockerfile(box)]
+            image = image or box.image or self._images[_dockerfile(box)]
             container = docker.Container(image, network=any(phases), **options)
         self._running.append(container)
         try:
@@ -380,8 +528,111 @@ class HarborRunner:
         return container
 
     def _start_agent(self) -> docker.Container:
+        """The agent's container, as the task (or step) starts."""
         task = self.task
-        return self._start(task.agent, task.solve_online, *([task.verify_online] if task.verifier is None else []))
+        if not task.step or self._start_image:
+            return self._start(task.agent, *_phases(task), image=self._start_image)
+        steps = (*self.earlier, task)
+        container = self._start(task.agent, *(p for step in steps for p in (step.agent.online, *_phases(step))))
+        try:
+            for step in self.earlier:
+                self._setup_step(container, step)
+                self._finish_step(container, step)
+            self._setup_step(container, task)
+        except StepFailed as e:
+            container.__exit__()
+            raise TaskError(f"{task.name}: setting up the steps before it again failed: {e.summary}") from None
+        except BaseException:
+            container.__exit__()
+            raise
+        return container
+
+    def start_step(self, step: HarborTask) -> str | None:
+        """Make the image ``step`` starts from, and return its tag. Steps must come in order.
+
+        In Harbor, the steps of a task run one after another in the same container. Each starts with its setup:
+        its workdir/ files are copied into the working directory and its workdir/setup.sh runs. So a step starts
+        from the task's environment after, for each earlier step in order, that setup, its reference solution
+        and, if its tests run in the agent's container, its tests; and then its own setup.
+
+        None means there is no such image, and each run of the step has to set up the earlier steps itself: the
+        environment has several containers, or an earlier step left a process running, which an image can't keep.
+        Raises StepFailed if an earlier step's reference solution or this step's setup doesn't work.
+        """
+        earlier = self._done if self._replay else self._done[-1:]
+        phases = [step.agent.online, *(p for done in earlier for p in (done.agent.online, *_phases(done)))]
+        with self._start(self.task.agent, *phases, image=self._last) as container:
+            running = _processes(container)
+            for done in earlier:
+                if self._replay:
+                    self._setup_step(container, done)
+                self._finish_step(container, done)
+            self._setup_step(container, step)
+            self._done.append(step)
+            if not self._replay:
+                left = _processes(container) - running
+                if left:
+                    self._replay = True
+                    shown = next(iter(left))
+                    shown = shown if len(shown) <= 60 else shown[:57] + "..."
+                    self.step_notes.setdefault(step.step, []).append(
+                        f"`{shown}` is still running after the steps before this one. An image can't keep it running, "
+                        "so each run of this step and later ones sets up the steps before it again"
+                    )
+            old, self._last = self._last, None
+            if old:
+                docker.remove_image(old)
+            if self._replay:
+                return None
+            tag = f"taskvet-{uuid.uuid4().hex[:12]}"
+            container.commit(tag)
+            self._last = tag
+            return tag
+
+    def steps_before(self, step: HarborTask) -> list[HarborTask]:
+        """The steps start_step set up before this one."""
+        return self._done[: next(i for i, done in enumerate(self._done) if done is step)]
+
+    def _setup_step(self, container: docker.Container, step: HarborTask) -> None:
+        """Harbor's start of a step: a fresh /logs/agent, the step's workdir/ files copied into the working
+        directory, then its workdir/setup.sh (run with bash, as the agent's user) and its health check."""
+        container.must_exec("sh", "-c", "rm -rf /logs/agent && mkdir -p /logs/agent && chmod 777 /logs/agent")
+        if step.workdir:
+            where = container.exec("pwd", timeout=60).output.strip() or "/"
+            container.put(docker.tar_folder(step.workdir), where)
+            if (step.workdir / "setup.sh").is_file():
+                container.set_network(step.agent.online)
+                limit = step.agent.build_timeout
+                done = container.exec("bash", f"{where.rstrip('/')}/setup.sh", user=step.solve_user, timeout=limit)
+                if done.exit_code != 0:
+                    how = f"took longer than {limit:g}s" if done.timed_out else f"exited with code {done.exit_code}"
+                    raise StepFailed(step.step, f"workdir/setup.sh of step {step.step} {how}", done.output)
+        if step.step_health:
+            try:
+                _wait_until_healthy(container, step.step_health)
+            except docker.DockerError as e:
+                raise StepFailed(step.step, f"the health check of step {step.step} failed", str(e)) from None
+
+    def _finish_step(self, container: docker.Container, step: HarborTask) -> None:
+        """The rest of a step with the reference solution as the agent: solve.sh, then the step's tests if they run
+        in the agent's container. Harbor then empties /tests and /logs/verifier before the next step."""
+        seed = _seed(0)
+        container.set_network(step.solve_online)
+        solved = self._solve(container, seed, step=step)
+        if solved.exit_code != 0:
+            how = f"took longer than {step.solve_timeout:g}s" if solved.timed_out else f"exited with code {solved.exit_code}"
+            raise StepFailed(step.step, f"solve.sh of step {step.step} {how}", solved.output)
+        # An agent's container has no reference solution in it
+        container.must_exec("rm", "-rf", step.solution_mount)
+        if step.verifier is None:
+            result = self._verify(container, Variant.REFERENCE, 0, seed, math.inf, step=step)
+            reset = 'rm -rf "$1" /logs/verifier && mkdir -p "$1" /logs/verifier && chmod 777 /logs/verifier'
+            container.must_exec("sh", "-c", reset, "sh", step.tests_mount)
+            if not result.passed:
+                graded = result.error or ("its tests time out" if result.timed_out else f"reward {result.reward:g}")
+                raise StepFailed(
+                    step.step, f"the reference solution of step {step.step} doesn't pass its tests ({graded})", result.output
+                )
 
     def run(self, variant: Variant, run_index: int) -> RunResult:
         return self._trial(variant, run_index)
@@ -497,10 +748,16 @@ class HarborRunner:
                 return result
 
     def _solve(
-        self, agent: docker.Container, seed: dict[str, str], mutant: Mutant | None = None, limit: float | None = None
+        self,
+        agent: docker.Container,
+        seed: dict[str, str],
+        mutant: Mutant | None = None,
+        limit: float | None = None,
+        step: HarborTask | None = None,
     ) -> docker.ExecResult:
-        """Run solve.sh, with the planted bug if that belongs in one of the files in solution/."""
-        task = self.task
+        """Run solve.sh (of an earlier ``step``, if given), with the planted bug if that belongs in one of the
+        files in solution/."""
+        task = step or self.task
         replace = {mutant.file.origin: self._planted(mutant)} if mutant and mutant.file.origin else {}
         agent.put(docker.tar_folder(task.solution_dir, replace), task.solution_mount)
         agent.must_exec("chmod", "+x", f"{task.solution_mount}/solve.sh")
@@ -538,13 +795,20 @@ class HarborRunner:
                         verifier.put(docker.sanitize(data, list(artifact.exclude)), parent)
 
     def _verify(
-        self, container: docker.Container, variant: Variant, run_index: int, seed: dict[str, str], limit: float
+        self,
+        container: docker.Container,
+        variant: Variant,
+        run_index: int,
+        seed: dict[str, str],
+        limit: float,
+        step: HarborTask | None = None,
     ) -> RunResult:
-        task = self.task
+        task = step or self.task
         container.set_network(task.verify_online)
         container.must_exec("rm", "-f", "/logs/verifier/reward.txt", "/logs/verifier/reward.json")
         if not task.tests_in_image:
-            container.put(docker.tar_folder(task.tests_dir), task.tests_mount)
+            for folder in task.test_folders:  # a step's own tests replace the task's files of the same name
+                container.put(docker.tar_folder(folder), task.tests_mount)
         container.must_exec("chmod", "+x", f"{task.tests_mount}/test.sh")
         done = container.exec(
             "bash", "-c", f"{task.tests_mount}/test.sh",
@@ -587,7 +851,10 @@ class HarborRunner:
             return found
 
         task = self.task
-        solution, tests = contents(task.solution_dir), contents(task.tests_dir)
+        solution, tests = contents(task.solution_dir), {}
+        for folder in task.test_folders:
+            for name, found in contents(folder).items():
+                tests.setdefault(name, set()).update(found)
         instructions = read_instructions(task.root, task.instructions_file) or ""
         workdir = PurePosixPath(untouched.exec("pwd", timeout=60).output.strip() or "/")
 
@@ -683,8 +950,9 @@ class HarborRunner:
                 if text and (path not in before or is_test_file(PurePosixPath(path))):
                     found[path] = text
         if not any(is_test_file(PurePosixPath(path)) for path in found):  # they are run where test.sh is
-            for path in sorted(self.task.tests_dir.rglob("*.py")):
-                found[f"{self.task.tests_mount}/" + path.relative_to(self.task.tests_dir).as_posix()] = path.read_text(errors="replace")
+            for folder in self.task.test_folders:
+                for path in sorted(folder.rglob("*.py")):
+                    found[f"{self.task.tests_mount}/" + path.relative_to(folder).as_posix()] = path.read_text(errors="replace")
         return found
 
     def test_files(self) -> dict[str, str]:
@@ -704,6 +972,20 @@ class HarborRunner:
     def sources(self) -> list[Source]:
         """Known after the first reference run."""
         return self._sources
+
+
+def _phases(task: HarborTask) -> tuple[bool, ...]:
+    """Whether the agent's container should be online while solving and, if the tests run in it, while testing."""
+    return (task.solve_online, *([task.verify_online] if task.verifier is None else []))
+
+
+# The command line of each process, except the shell that lists them
+_PROCESSES = 'for p in /proc/[0-9]*; do [ "${p#/proc/}" = "$$" ] || { cat "$p/cmdline" 2>/dev/null; echo; }; done'
+
+
+def _processes(container: docker.Container) -> Counter:
+    listed = container.exec("sh", "-c", _PROCESSES, user="root", timeout=60).output
+    return Counter(line.replace("\0", " ").strip() for line in listed.split("\n") if line.strip("\0 "))
 
 
 def _seed(run_index: int) -> dict[str, str]:

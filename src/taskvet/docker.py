@@ -154,6 +154,10 @@ class Container:
         self.removed = True
         subprocess.run(["docker", "rm", "--force", "--volumes", self.id], capture_output=True)
 
+    def commit(self, tag: str) -> None:
+        """Save the container's files as an image."""
+        run("commit", self.id, tag)
+
     def set_network(self, online: bool) -> None:
         """Connect or disconnect a container that was started with a network."""
         if online != self.online:

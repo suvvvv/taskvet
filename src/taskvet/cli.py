@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__
 from .answers import load_answers
-from .checks import DEFAULT_MUTANTS, Report, Status, vet
+from .checks import DEFAULT_MUTANTS, CheckResult, Report, Status, vet
 from .compare import compare, comparison_to_dict, format_comparison, load_inputs
 from . import swe, taskmd
 from .harbor import HarborTask
@@ -63,14 +63,23 @@ def _show(step: str) -> None:
         print(f"\r\033[K{step}", end="", file=sys.stderr, flush=True)
 
 
+def _step_header(report: Report, step) -> str:
+    return f"step {step.number} of {len(report.task.steps)}: {step.name}"
+
+
 def format_report(report: Report) -> str:
     lines = [f"taskvet: {report.task.name} ({report.runs} runs per variant)"]
     lines += [f"note: {note}" for note in getattr(report.task, "notes", ())] + [""]
-    for check in report.checks:
-        lines.append(f"  {SYMBOLS[check.status]} {check.status.value:<4}  {check.name}: {check.summary}")
-        lines += [f"           {d}" for d in check.details]
-    fails = sum(c.status is Status.FAIL for c in report.checks)
-    warns = sum(c.status is Status.WARN for c in report.checks)
+    groups = [(None, [], report.checks)] if report.checks or not report.steps else []
+    groups += [(_step_header(report, step), step.notes, step.checks) for step in report.steps]
+    for header, notes, checks in groups:
+        if header:
+            lines += [*([""] if lines[-1] else []), header, *(f"note: {note}" for note in notes)]
+        for check in checks:
+            lines.append(f"  {SYMBOLS[check.status]} {check.status.value:<4}  {check.name}: {check.summary}")
+            lines += [f"           {d}" for d in check.details]
+    fails = sum(c.status is Status.FAIL for c in report.all_checks)
+    warns = sum(c.status is Status.WARN for c in report.all_checks)
     lines += ["", f"{fails} failed, {warns} warning(s)" if (fails or warns) else "All checks passed"]
     return "\n".join(lines)
 
@@ -81,14 +90,20 @@ def one_line(report: Report) -> str:
     return f"{report.task.name}  {_verdict(report)}"
 
 
+def _labelled(report: Report) -> list[tuple[str, CheckResult]]:
+    """Each check, with the step it belongs to (as "step 2: "), if any."""
+    return [("", c) for c in report.checks] + [(f"step {s.number}: ", c) for s in report.steps for c in s.checks]
+
+
 def _verdict(report: Report) -> str:
-    problems = [c for c in report.checks if c.status is Status.FAIL] + [c for c in report.checks if c.status is Status.WARN]
+    checks = _labelled(report)
+    problems = [(at, c) for at, c in checks if c.status is Status.FAIL] + [(at, c) for at, c in checks if c.status is Status.WARN]
     if not problems:
         return "ok"
-    fails = sum(c.status is Status.FAIL for c in problems)
+    fails = sum(c.status is Status.FAIL for _, c in problems)
     warns = len(problems) - fails
     counts = [f"{n} {word}" for n, word in ((fails, "failed"), (warns, "warning" if warns == 1 else "warnings")) if n]
-    return f"{', '.join(counts)}: {'; '.join(_finding(c) for c in problems)}"
+    return f"{', '.join(counts)}: {'; '.join(at + _finding(c) for at, c in problems)}"
 
 
 _LEFT_OUT = re.compile(r"can be left out: (\S+?):(\d+(?:-\d+)?)\b")
@@ -108,28 +123,41 @@ def _finding(check) -> str:
 
 
 def report_to_dict(report: Report) -> dict:
-    return {
+    """For a multi-step task, each check also has the name of its step, and "steps" lists them."""
+    def check(c: CheckResult, step: str | None = None) -> dict:
+        return {**({"step": step} if step else {}), "name": c.name, "status": c.status.value, "summary": c.summary, "details": c.details}
+
+    found = {
         "task": report.task.name,
         "runs": report.runs,
         "ok": report.ok,
-        "checks": [
-            {"name": c.name, "status": c.status.value, "summary": c.summary, "details": c.details}
-            for c in report.checks
-        ],
+        "checks": [check(c) for c in report.checks] + [check(c, s.name) for s in report.steps for c in s.checks],
     }
+    if report.steps:
+        found["steps"] = [
+            {"name": s.name, "number": s.number, "ok": all(c.status is not Status.FAIL for c in s.checks), "notes": s.notes}
+            for s in report.steps
+        ]
+    return found
 
 
 def markdown_report(report: Report) -> str:
     """A short report for one task, to keep next to it or paste into an issue."""
-    fails = [c for c in report.checks if c.status is Status.FAIL]
-    warns = [c for c in report.checks if c.status is Status.WARN]
+    checks = _labelled(report)
+    fails = [(at, c) for at, c in checks if c.status is Status.FAIL]
+    warns = [(at, c) for at, c in checks if c.status is Status.WARN]
     verdict = "All checks passed" if not (fails or warns) else _verdict(report)
     lines = [f"# taskvet: {report.task.name}", "", f"**{_cell(verdict)}** (taskvet {__version__}, {report.runs} runs per variant)"]
     lines += [f"\n{note}" for note in getattr(report.task, "notes", ())]
-    lines += ["", "| | Check | Result |", "|---|---|---|"]
-    lines += [f"| {SYMBOLS[c.status]} {c.status.value} | {c.name} | {_cell(c.summary)} |" for c in report.checks]
-    for check in fails + warns:
-        lines += ["", f"## {check.name}", "", check.summary]
+    if report.steps:  # a column with the step's number
+        lines += ["", "| | Step | Check | Result |", "|---|---|---|---|"]
+        rows = [(f"{s.number} | ", c) for s in report.steps for c in s.checks]
+    else:
+        lines += ["", "| | Check | Result |", "|---|---|---|"]
+        rows = [("", c) for c in report.checks]
+    lines += [f"| {SYMBOLS[c.status]} {c.status.value} | {number}{c.name} | {_cell(c.summary)} |" for number, c in rows]
+    for at, check in fails + warns:
+        lines += ["", f"## {at[:1].upper() + at[1:]}{check.name}", "", check.summary]
         if check.details:
             shown = check.details[:MARKDOWN_DETAILS]
             more = len(check.details) - len(shown)
@@ -179,6 +207,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     check.add_argument(
         "--report", metavar="DIR", help="also write a short Markdown report for each task into this folder"
+    )
+    check.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="for a multi-step Harbor task: check only this step, by name or number "
+        "(repeatable, or a comma list; default: every step)",
     )
     against = sub.add_parser("compare", help="find answers that pass the tests but don't behave like the reference")
     against.add_argument("task", help="task directory, in taskvet's or Harbor's format")
@@ -247,7 +283,15 @@ def _check(args: argparse.Namespace) -> int:
         try:
             task = load_task(path, tuple(args.env), args.repo, args.metric)
             reports.append(
-                vet(task, args.runs, args.mutants, lambda step: _show(f"{task.name}: {step}"), args.jobs, not args.no_proof)
+                vet(
+                    task,
+                    args.runs,
+                    args.mutants,
+                    lambda step: _show(f"{task.name}: {step}"),
+                    args.jobs,
+                    not args.no_proof,
+                    args.step,
+                )
             )
         except (TaskError, ValueError) as e:
             _show("")

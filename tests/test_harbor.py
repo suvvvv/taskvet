@@ -69,14 +69,13 @@ def test_both_formats_are_recognised():
 def test_multi_step_tasks_without_shared_tests_are_still_harbor_tasks(tmp_path):
     (tmp_path / "steps").mkdir()
     (tmp_path / "task.toml").write_text('[[steps]]\nname = "one"')
-    with pytest.raises(TaskError, match="multi-step"):
+    with pytest.raises(TaskError, match="no Dockerfile in environment/"):  # not taskvet's own format
         load_task(str(tmp_path))
 
 
 @pytest.mark.parametrize(
     "config, message",
     [
-        ('[[steps]]\nname = "one"', "multi-step"),
         ('[environment]\nos = "windows"', "Windows"),
         ("[environment]\ngpus = 1", "GPU"),
         ('[verifier]\nenvironment_mode = "shared"\n[verifier.environment]\ncpus = 1', "conflicts"),
@@ -274,10 +273,10 @@ def test_nothing_is_left_behind_and_one_bad_task_does_not_stop_the_rest(tmp_path
 
     before = on_docker()
     good = make_task(tmp_path / "good", "touch done", "[ -e done ]")
-    bad = make_task(tmp_path / "bad", "true", "true", '[[steps]]\nname = "one"')
+    bad = make_task(tmp_path / "bad", "true", "true", '[environment]\nos = "windows"')
     assert main(["check", str(bad), str(good), "--runs", "1"]) == 2
     captured = capsys.readouterr()
-    assert "multi-step" in captured.err and "All checks passed" in captured.out
+    assert "Windows" in captured.err and "All checks passed" in captured.out
     assert on_docker() == before
 
 
