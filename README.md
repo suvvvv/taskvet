@@ -222,6 +222,19 @@ a7e3b466  grading.py:3, checked 11 Dec: <why it is harmless>
 
 The check then passes and says how many warnings were marked as checked. The id comes from the file and the text of the code, not its line number: moving the line keeps it checked, and changing it makes the warning show again.
 
+If the task folders are generated, for example mined again from a repository's history, a file inside them is lost each time. Keep one list for the whole suite instead, anywhere you like, and pass it with `--checked`. Each line names the task, then the id. The task can be named by the `instance_id` in its task.toml's `[metadata]`, its name, or its folder's name:
+
+```
+# checked.txt, next to the suite
+fix-1234-handle-empty-body  3f9c2e1a  handler.go:88, checked 18 Dec: <why it is harmless>
+```
+
+```sh
+taskvet check suite/* --checked checked.txt
+```
+
+The ids in the list count as checked as well as the ones in each task's `taskvet-checked.txt`, and the hint under each warning shows the line to add.
+
 ## Find answers that passed but are wrong
 
 If you already have agents' answers to a task, `taskvet compare` shows which of the ones that pass the tests don't behave like the reference solution. For Python tests, you only need the answers:
@@ -478,6 +491,7 @@ taskvet check path/to/task --jobs 1         # test them one at a time (default: 
 taskvet check path/to/task --json           # machine-readable report
 taskvet check tasks/* --report DIR          # also a short Markdown report per task, in DIR
 taskvet check tasks/* --short                # one line per task: its verdict and where the problems are
+taskvet check tasks/* --checked FILE        # warnings already checked, in one list for the suite ('<task> <id>' per line)
 taskvet check path/to/task --no-proof       # don't look for inputs that show each survivor is wrong (faster)
 taskvet check path/to/task --suggest-tests DIR   # write a test for each survivor shown wrong, into DIR (Python tests)
 taskvet check path/to/task --metric NAME    # the reward.json metric that decides a pass, if it has several (or all)

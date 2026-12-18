@@ -270,6 +270,13 @@ def main(argv: list[str] | None = None) -> int:
         help="for a multi-step Harbor task: check only this step, by name or number "
         "(repeatable, or a comma list; default: every step)",
     )
+    check.add_argument(
+        "--checked",
+        metavar="FILE",
+        type=Path,
+        help="a list of warnings already checked, kept outside the task folders for a whole suite: "
+        "one '<task> <id>' per line, where <task> is the task's instance_id, name or folder name",
+    )
     against = sub.add_parser("compare", help="find answers that pass the tests but don't behave like the reference")
     against.add_argument("task", help="task directory, in taskvet's or Harbor's format")
     against.add_argument(
@@ -335,6 +342,9 @@ def _check(args: argparse.Namespace) -> int:
     if args.suggest_tests and args.no_proof:
         print("taskvet: --suggest-tests writes tests from the inputs that show the survivors, so it can't go with --no-proof", file=sys.stderr)
         return 2
+    if args.checked and not args.checked.is_file():
+        print(f"taskvet: --checked {args.checked}: no such file", file=sys.stderr)
+        return 2
     reports, invalid = [], False
     for path in args.tasks:
         try:
@@ -350,6 +360,7 @@ def _check(args: argparse.Namespace) -> int:
                     args.step,
                     _print_finished_step,
                     bool(args.suggest_tests),
+                    args.checked,
                 )
             )
         except (TaskError, ValueError) as e:

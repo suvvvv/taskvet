@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+import tomllib
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -80,6 +81,7 @@ def vet(
     steps: Sequence[str] = (),
     on_step: Callable[[Report], None] | None = None,
     tests: bool = False,
+    checked: Path | None = None,
 ) -> Report:
     """Run every check on the task.
 
@@ -93,20 +95,24 @@ def vet(
 
     With ``tests``, taskvet also writes a test for each surviving wrong solution that it showed giving a wrong
     result, and keeps it if it passes with the reference and fails with the wrong solution (see suggest.py).
+
+    ``checked`` is a list kept outside the task folders, for a whole suite: its ids for this task count as checked,
+    like the ones in the task's own taskvet-checked.txt (see read_checked_list).
     """
     if runs < 1:
         raise ValueError("runs must be at least 1")
     if jobs is not None and jobs < 1:
         raise ValueError("jobs must be at least 1")
+    listed = read_checked_list(checked, task) if checked else Listed()
     harbor = isinstance(task, HarborTask)
     if harbor and task.steps:
-        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps, on_step, tests)
+        return _vet_steps(task, runs, mutants, progress, jobs, proof, steps, on_step, tests, listed)
     if steps:
         raise TaskError(f"{task.root}: --step is only for multi-step Harbor tasks")
     if harbor:
         progress("building images")
     with HarborRunner(task) if harbor else LocalRunner(task) as runner:
-        checks = _checks(task, runner, runs, mutants, progress, jobs, proof, tests)
+        checks = _checks(task, runner, runs, mutants, progress, jobs, proof, tests, listed)
     return Report(task, runs, checks)
 
 
@@ -119,6 +125,7 @@ def _checks(
     jobs: int | None,
     proof: bool,
     tests: bool = False,
+    listed: Listed | None = None,
 ) -> list[CheckResult]:
     harbor = isinstance(task, HarborTask)
     results: dict[Variant, list[RunResult]] = {Variant.REFERENCE: [], Variant.BASELINE: []}
@@ -136,7 +143,7 @@ def _checks(
         check_time(task, reference),
         check_named_files(task, runner.named_files()),
         *([check_solution_only_files(runner, reference[0], progress)] if harbor else []),
-        *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof, tests),
+        *check_wrong_solutions(runner, reference[0], mutants, progress, jobs or runner.capacity, proof, tests, listed),
     ]
 
 
@@ -150,6 +157,7 @@ def _vet_steps(
     wanted: Sequence[str],
     on_step: Callable[[Report], None] | None = None,
     tests: bool = False,
+    listed: Listed | None = None,
 ) -> Report:
     """Check the chosen steps in order. Each starts where the reference solutions of the steps before it left off,
     so once a step can't be solved, the later ones aren't checked."""
@@ -180,7 +188,7 @@ def _vet_steps(
                     on_step(Report(task, runs, [], list(reports)))
                 continue
             with HarborRunner(step, chain, start, chain.steps_before(step)) as runner:
-                checks = _checks(step, runner, runs, mutants, say, jobs, proof, tests)
+                checks = _checks(step, runner, runs, mutants, say, jobs, proof, tests, listed)
             reports.append(StepReport(step.step, number, checks, chain.step_notes.get(step.step, [])))
             if on_step:
                 on_step(Report(task, runs, [], list(reports)))
@@ -407,6 +415,51 @@ def read_checked(root: Path) -> set[str]:
     return {words[0].lower() for line in text.splitlines() if (words := line.split("#", 1)[0].split())}
 
 
+@dataclass(frozen=True)
+class Listed:
+    """What a list kept outside the task folders (--checked) marks as checked for one task."""
+
+    ids: frozenset[str] = frozenset()
+    file: str | None = None  # the list's file name, for the messages; None when there is no list
+    key: str = ""  # how the list names this task, for the hint on how to add more
+
+
+def task_keys(task: Task | HarborTask) -> list[str]:
+    """The names a suite list can use for a task, most specific first: the instance_id in task.toml's [metadata],
+    the task's name, the last part of that name (prospect/fix-1 -> fix-1) and its folder's name."""
+    keys = []
+    try:
+        metadata = tomllib.loads((task.root / "task.toml").read_text(errors="replace")).get("metadata", {})
+        if isinstance(metadata, dict) and isinstance(metadata.get("instance_id"), str):
+            keys.append(metadata["instance_id"])
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+    keys += [task.name, task.name.rsplit("/", 1)[-1], task.root.name]
+    return list(dict.fromkeys(k.strip() for k in keys if k and k.strip()))
+
+
+def read_checked_list(path: Path, task: Task | HarborTask) -> Listed:
+    """The ids that a suite's list marks as checked for this task. Each line is '<task> <id>', where <task> is the
+    task's instance_id, name or folder name (see task_keys); anything after the id, and after #, is ignored.
+    The list lives outside the task folders, so it survives regenerating them."""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as e:
+        raise TaskError(f"{path}: can't read the list of checked warnings ({e.strerror or e})") from e
+    keys = task_keys(task)
+    wanted = {k.lower() for k in keys}
+    ids = set()
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if len(words) < 2:
+            raise TaskError(f"{path}:{number}: expected '<task> <id>', got {line.strip()!r}")
+        if words[0].lower() in wanted:
+            ids.add(words[1].lower())
+    return Listed(frozenset(ids), path.name, keys[0])
+
+
 def _id(*fields: str) -> str:
     return hashlib.sha256("\0".join(fields).encode()).hexdigest()[:8]
 
@@ -509,11 +562,18 @@ def _unchecked(survivors: list[Mutant], checked: set[str], id_of: Callable[[Muta
     return left, len(survivors) - len(left)
 
 
-def _checked_note(count: int, what: str) -> list[str]:
-    return [f"{count} {what} marked as checked in {CHECKED_FILE}"] if count else []
+def _checked_note(count: int, what: str, listed: Listed | None = None) -> list[str]:
+    where = f"{CHECKED_FILE} or {listed.file}" if listed and listed.file else CHECKED_FILE
+    return [f"{count} {what} marked as checked in {where}"] if count else []
 
 
 _HOW_TO_CHECK = f"to stop seeing one you've checked, add its [id] as a line in {CHECKED_FILE} in the task's folder"
+
+
+def _how_to_check(listed: Listed | None) -> str:
+    if listed and listed.file:
+        return f"{_HOW_TO_CHECK}, or '{listed.key} [id]' as a line in {listed.file}"
+    return _HOW_TO_CHECK
 
 
 def _run_mutants(
@@ -586,6 +646,7 @@ def check_wrong_solutions(
     jobs: int = 1,
     proof: bool = True,
     tests: bool = False,
+    listed: Listed | None = None,
 ) -> list[CheckResult]:
     """Make the solution wrong, by leaving out a part or planting a small bug. The tests should notice each time.
 
@@ -623,7 +684,8 @@ def check_wrong_solutions(
     )
     split = sum(p.file not in failed for p in parts)
     pairs = list(zip(tried, results))
-    checked = read_checked(runner.task.root)
+    listed = listed or Listed()
+    checked = read_checked(runner.task.root) | listed.ids
     part_outcome, bug_outcome = _outcome(pairs[:split]), _outcome(pairs[split:])
     proofs: dict[Mutant, Proof | None] = {}
     unchecked = [m for m in part_outcome.survivors if part_id(m) not in checked]
@@ -640,8 +702,8 @@ def check_wrong_solutions(
     if tests and any(proofs.values()):
         suggested = suggest(runner, proofs, _catches, file_stem(runner.task.name), jobs, progress)
     return [
-        _check_parts(needed, parts, part_outcome, notes + proof_notes, checked, proofs, suggested),
-        _check_bugs(caught, bugs, bug_outcome, notes + proof_notes, checked, proofs, suggested),
+        _check_parts(needed, parts, part_outcome, notes + proof_notes, checked, proofs, suggested, listed),
+        _check_bugs(caught, bugs, bug_outcome, notes + proof_notes, checked, proofs, suggested, listed),
     ]
 
 
@@ -653,6 +715,7 @@ def _check_parts(
     checked: set[str] = frozenset(),
     proofs: dict[Mutant, Proof | None] | None = None,
     suggested: Suggestions | None = None,
+    listed: Listed | None = None,
 ) -> CheckResult:
     if not parts:
         return CheckResult(name, Status.SKIP, "the solution doesn't change the logic of any existing Python or Go file")
@@ -673,8 +736,8 @@ def _check_parts(
         if any(proofs.get(p) for p in survivors):
             details.append("for one shown wrong, a test with that input catches it")
         details += summed_up
-        details.append(_HOW_TO_CHECK)
-    details += _checked_note(marked, "part(s)") + notes
+        details.append(_how_to_check(listed))
+    details += _checked_note(marked, "part(s)", listed) + notes
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more part(s) made solve.sh fail when left out, so they are not counted")
     if outcome.uncompiled:
@@ -702,12 +765,13 @@ def _check_bugs(
     checked: set[str] = frozenset(),
     proofs: dict[Mutant, Proof | None] | None = None,
     suggested: Suggestions | None = None,
+    listed: Listed | None = None,
 ) -> CheckResult:
     if not bugs:
         return CheckResult(name, Status.SKIP, "no Python code changed by the solution to mutate (bugs are planted only in Python so far)")
     survivors, marked = _unchecked(outcome.survivors, checked, _line_id)
     proofs = proofs or {}
-    details = _by_line(survivors, proofs, suggested) + _checked_note(marked, "planted bug(s)") + notes
+    details = _by_line(survivors, proofs, suggested) + _checked_note(marked, "planted bug(s)", listed) + notes
     tests, summed_up = _suggested_tests(suggested, survivors)
     if outcome.ungraded:
         details.append(f"{outcome.ungraded} more planted bug(s) made solve.sh fail, so they are not counted")
@@ -729,5 +793,5 @@ def _check_bugs(
     if any(proofs.get(m) for m in survivors):
         details.append("for one shown wrong, a test with that input catches it")
     details += summed_up
-    details.append(_HOW_TO_CHECK)
+    details.append(_how_to_check(listed))
     return _with_tests(CheckResult(name, Status.WARN, summary, details), tests, suggested)
