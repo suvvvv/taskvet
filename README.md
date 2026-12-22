@@ -11,6 +11,9 @@ taskvet checks the tasks used to train and score AI coding agents. It runs each 
 > "taskvet's report on our Echo suite found problems we hadn't seen, including a task that a correct fix couldn't pass, and we filed 10 issues from it."  
 > Meeru, [prospect](https://github.com/ARMeeru/prospect)
 
+> "On a public Harbor task, taskvet found a test gap I independently confirmed by calling the function directly; verifier-audit missed it but flagged something else: the grader imports submitted code."  
+> Sohaib, [verifier-audit](https://github.com/pseudog0d/verifier-audit)
+
 | Benchmark | Finding | Status |
 |---|---|---|
 | [Aider polyglot](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md) (Python) | In at least 7 of 34 tasks, a wrong solution passes every test. One ranks three of a kind level with a straight | Published study |
