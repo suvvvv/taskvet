@@ -71,7 +71,8 @@ def suggest(
 ) -> Suggestions:
     """A test for each survivor in ``proofs`` that was shown wrong, if it can be written and it passes with the
     reference and fails with the survivor. One test for each input; it names all the survivors it catches (by
-    ``label``). The files are called ``stem``.py, or ``stem``_<test file>.py if the inputs come from several."""
+    ``label``), and it takes no name that the test file it was made from has, so it can be copied into it.
+    The files are called ``stem``.py, or ``stem``_<test file>.py if the inputs come from several."""
     found = Suggestions()
     groups: dict[tuple, list[Mutant]] = {}
     for mutant in sorted(proofs, key=lambda m: (m.path, m.line, m.description, m.source)):
@@ -82,7 +83,8 @@ def suggest(
     file_of = {path: f"{stem}.py" if len(paths) == 1 else f"{stem}_{_identifier(PurePosixPath(path).stem)}.py" for path in paths}
 
     tests: list[_Test] = []
-    taken: set[str] = set()
+    texts = {path: proofs[mutants[0]].case.text for (path, *_), mutants in groups.items()}
+    taken = set().union(set(), *map(_defined, texts.values()))  # the tests are to be copied into those files
     for (path, *_), mutants in groups.items():
         case = proofs[mutants[0]].case
         until = max(_first_difference(case.reference, proofs[m].case.wrong) for m in mutants)
@@ -343,7 +345,8 @@ def _module(tests: list[_Test], label: Callable[[Mutant], str]) -> str:
         needed.insert(at, ast.Import([ast.alias("pytest")]))
     parts = [
         "\n".join([
-            f"# Tests that taskvet {__version__} suggests, made from {path}: put this file in the same folder.",
+            f"# Tests that taskvet {__version__} suggests, made from {path}: copy them into that file.",
+            "# In a file of their own, they run only if the task's test command runs the whole folder.",
             "# Each one passed with the reference solution and failed with the wrong solutions named above it,",
             "# which pass the task's own tests. Check them against the instructions before you keep them.",
         ]),
@@ -442,6 +445,16 @@ def _top_names(text: str) -> set[str]:
         return set().union(set(), *map(_bound, ast.parse(text).body))
     except (SyntaxError, ValueError):
         return set()
+
+
+def _defined(text: str) -> set[str]:
+    """The names a test file has, at its top and in its classes, which a test copied into it mustn't take."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    functions = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    return functions | set().union(set(), *map(_bound, tree.body))
 
 
 def _is_test(node: ast.AST) -> bool:

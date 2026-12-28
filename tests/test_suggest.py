@@ -2,6 +2,7 @@
 
 import ast
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 from test_compare import write
 from test_harbor import needs_docker
 
+from taskvet import __version__
 from taskvet.cli import main
 from taskvet.compare import Case
 from taskvet.suggest import Unwritable, _slug, write_test
@@ -192,6 +194,54 @@ def test_a_test_that_fails_with_the_reference_is_dropped(task, tmp_path, capsys)
     out, err = capsys.readouterr()
     assert "no test suggested: it failed with the reference solution" in out
     assert "suggested test:" not in out and "no tests to suggest" in err
+
+
+# Where the tests go
+
+CLAMP = "def clamp(x):\n    if x > 10:\n        return 10\n    return x\n"
+
+
+def clamp_task(tmp_path: Path, test: str, command: str) -> Path:
+    files = {"task.toml": f"test_command = {json.dumps(command)}", "repo/app.py": "", "solution/app.py": CLAMP}
+    return write(tmp_path / "task", {**files, "tests/test_app.py": test})
+
+
+def test_the_tests_are_to_be_copied_into_the_file_they_were_made_from(tmp_path, capsys):
+    """This task's test command runs only the file it names, as a Harbor task's test.sh often does, so a file of
+    their own next to it doesn't run. Copied into that file, as the header says, the test catches the survivor."""
+    test = "from app import clamp\n\n\ndef test_clamp():\n    assert clamp(3) == 3\n    assert clamp(20) == 10\n"
+    command = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_app.py"]
+    root = clamp_task(tmp_path, test, shlex.join(["python", *command]))
+    main(["check", str(root), "--runs", "1", "--suggest-tests", str(tmp_path / "out")])
+    assert "suggested test: test_taskvet_task.py::test_clamp_with_11" in capsys.readouterr().out
+    made = tmp_path / "out" / "test_taskvet_task.py"
+    text = made.read_text()
+    assert text.startswith(f"# Tests that taskvet {__version__} suggests, made from tests/test_app.py: copy them into that file.\n")
+
+    def fails(wrong: bool, copied: bool) -> bool:
+        """Whether the task's own test command fails, with the reference or with the survivor (10 -> 11)."""
+        folder = tmp_path / f"wrong-{wrong}-copied-{copied}"
+        shutil.copytree(root / "tests", folder / "tests")
+        (folder / "app.py").write_text(CLAMP.replace("x > 10", "x > 11") if wrong else CLAMP)
+        if copied:
+            (folder / "tests" / "test_app.py").write_text(test + "\n\n" + text)
+        else:
+            shutil.copy(made, folder / "tests")
+        return subprocess.run([sys.executable, *command], cwd=folder, capture_output=True).returncode != 0
+
+    assert not fails(wrong=False, copied=True)
+    assert fails(wrong=True, copied=True)
+    assert not fails(wrong=True, copied=False)  # the file of its own never ran
+
+
+def test_a_suggested_test_takes_no_name_that_the_file_it_goes_into_has(tmp_path, capsys):
+    """Copied into a file with a function of the same name, it would take that function's place."""
+    test = (
+        "from app import clamp\n\nLIMIT = 10\n\n\ndef test_clamp():\n    assert clamp(3) == 3\n    assert clamp(20) == 10\n\n\n"
+        "def test_clamp_with_11():\n    assert clamp(LIMIT) == LIMIT\n"
+    )
+    main(["check", str(clamp_task(tmp_path, test, "python -m pytest -q tests")), "--runs", "1", "--suggest-tests", str(tmp_path / "out")])
+    assert "suggested test: test_taskvet_task.py::test_clamp_with_11_2" in capsys.readouterr().out
 
 
 @needs_docker

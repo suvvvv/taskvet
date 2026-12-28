@@ -197,7 +197,8 @@ taskvet: wrote suggested/test_taskvet_grade_weak_boundary_test.py (1 test)
 ```
 
 ```python
-# Tests that taskvet 0.20.0 suggests, made from tests/test_grading.py: put this file in the same folder.
+# Tests that taskvet 0.20.0 suggests, made from tests/test_grading.py: copy them into that file.
+# In a file of their own, they run only if the task's test command runs the whole folder.
 # Each one passed with the reference solution and failed with the wrong solutions named above it,
 # which pass the task's own tests. Check them against the instructions before you keep them.
 
@@ -210,7 +211,7 @@ def test_high_score_passes_with_50():
     assert grade(50) == 'pass'
 ```
 
-There is one file per task (per step, for a multi-step task), with what the tests need from the file they were made from: its imports, helpers and fixtures, and its class if the test is in one. `--json` and `--report` include the tests too. A test is only as right as the reference solution, so read each one against the instructions before you add it.
+There is one file per task (per step, for a multi-step task), with what the tests need from the file they were made from: its imports, helpers and fixtures, and its class if the test is in one. To keep a test, copy it into that file. A file of its own runs only if the task's test command runs the whole folder, and a Harbor task's test.sh often runs just `/tests/test_outputs.py`. No suggested test takes a name that file already has. `--json` and `--report` include the tests too. A test is only as right as the reference solution, so read each one against the instructions before you add it.
 
 Like the inputs, this works only with Python tests so far. If pytest isn't where the tests run, taskvet calls each test function itself. A test can't be written when the test it comes from checks values in a loop or a branch.
 
