@@ -17,7 +17,7 @@ taskvet checks the tasks used to train and score AI coding agents. It runs each 
 | Benchmark | Finding | Status |
 |---|---|---|
 | [Aider polyglot](https://github.com/suvvvv/taskvet/blob/main/studies/polyglot-python.md) (Python) | In at least 7 of 34 tasks, a wrong solution passes every test. One ranks three of a kind level with a straight | Published study |
-| Terminal-Bench | 18 of 79 full-mark leaderboard attempts behave differently from the program they had to copy, and a reference solution can lose events that arrive late | [Report](https://github.com/harbor-framework/terminal-bench/pull/1612#issuecomment-7484656026), [#2954](https://github.com/harbor-framework/terminal-bench/issues/2954) |
+| Terminal-Bench | 18 of 79 full-mark leaderboard attempts behave differently from the program they had to copy, and a reference solution can lose events that arrive late | [Report](https://github.com/harbor-framework/terminal-bench/pull/1612#issuecomment-7484656026) fixed in [#3099](https://github.com/harbor-framework/terminal-bench/pull/3099), which credits it: 44 of the 79 pass the new verifier. [#2954](https://github.com/harbor-framework/terminal-bench/issues/2954) is open |
 | FrontierSWE v2 | The circuit-simulator grader gave 99/99 to a simulator that ignored 25 model parameters | [#24](https://github.com/Proximal-Labs/frontier-swe-v2/issues/24) |
 | SkillsBench | 3 of 15 tasks give full reward to wrong answers | [#1120](https://github.com/benchflow-ai/skillsbench/issues/1120) |
 | Hugging Face Repo2RLEnv | 15 of 100 tasks no longer give their own correct solution full reward | [#322](https://github.com/huggingface/Repo2RLEnv/issues/322) |
