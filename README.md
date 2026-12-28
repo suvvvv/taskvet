@@ -23,7 +23,7 @@ taskvet checks the tasks used to train and score AI coding agents. It runs each 
 | Hugging Face Repo2RLEnv | 15 of 100 tasks no longer give their own correct solution full reward | [#322](https://github.com/huggingface/Repo2RLEnv/issues/322) |
 | FeatBench | 7 of 156 tasks run no existing tests, so breaking old behaviour still passes; 5 more accept unfinished solutions | [#11](https://github.com/THU-Agent/FeatBench/issues/11) |
 | Harbor's SWE-smith tasks | 10 of 100 reference patches are corrupt, so those tasks can't be solved as shipped | [#282](https://github.com/harbor-framework/harbor-datasets/issues/282#issuecomment-7733805665) |
-| checkhound (prompt injection) | Unsafe fixes still scored "safe", for example an API-key check that accepts an empty header | Fixed the same day ([report](https://github.com/harbor-framework/harbor-datasets/pull/352#issuecomment-7587269863)) |
+| checkhound (prompt injection) | Unsafe fixes still scored "safe", for example an API-key check that accepts an empty header | Fixed the same day ([report](https://github.com/harbor-framework/harbor-datasets/pull/352#issuecomment-7587269863)). One gap left: [joint note with verifier-audit](https://github.com/suvvvv/taskvet/tree/main/studies/checkhound-t24) |
 | swe-task-bench | Planted bugs survived in 5 of 16 tasks. After new tests, 4 saved AI attempts flipped from "resolved" to failed | Fixed, [credits taskvet](https://github.com/Rashed-AlAmin/swe-task-bench#test-strength-audit-taskvet) |
 
 Every finding was reported to the benchmark's maintainers with a way to reproduce it. A write-up of this month's findings, grouped by the pattern behind them: [What passes that shouldn't (December 2026)](studies/what-passes-2026-12.md).

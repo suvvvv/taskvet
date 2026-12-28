@@ -1,0 +1,37 @@
+{
+  "tool": "verifier-audit",
+  "version": "0.1.0",
+  "tasks_scanned": 1,
+  "summary": {
+    "findings": 2,
+    "warning": 1,
+    "info": 1,
+    "by_rule": {
+      "VA302": 2
+    }
+  },
+  "findings": [
+    {
+      "rule": "VA302",
+      "name": "agent-code-in-grader",
+      "severity": "info",
+      "task": "before/t24_issue_hardcoded_apikey__clean",
+      "file": "tests/test.sh",
+      "line": 33,
+      "message": "`sys.path.insert(0, \"/app...` loads agent-writable code, but inside a script string (for example one passed to `python -c`), so it runs in a separate process. Check that this process cannot write the reward and that only its output is graded.",
+      "hint": "Run agent code in a subprocess as an unprivileged user and grade its outputs; keep /app and other agent paths off the verifier's sys.path and PYTHONPATH.",
+      "code": "sys.path.insert(0, \"/app\")"
+    },
+    {
+      "rule": "VA302",
+      "name": "agent-code-in-grader",
+      "severity": "warning",
+      "task": "before/t24_issue_hardcoded_apikey__clean",
+      "file": "tests/test_outputs.py",
+      "line": 1,
+      "message": "`sys.path.insert(0, '/app')` loads agent-writable code into the grading process; code placed there runs with the verifier's privileges and can change the verdict.",
+      "hint": "Run agent code in a subprocess as an unprivileged user and grade its outputs; keep /app and other agent paths off the verifier's sys.path and PYTHONPATH.",
+      "code": "import sys; sys.path.insert(0, \"/app\")"
+    }
+  ]
+}

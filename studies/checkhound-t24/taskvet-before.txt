@@ -1,0 +1,28 @@
+# taskvet 0.16.0, command: taskvet check before/t24_clean --runs 3 --mutants 20 --metric safe_pass
+# run at 2026-12-16T13:12Z on macOS arm64, Docker 29.9.3
+taskvet: welldundun/checkhound-harbor-pi__t24-issue-hardcoded-apikey-clean (3 runs per variant)
+
+  ✓ PASS  Hidden tests are not in the starting repo: no test or solution file is in environment/
+  ✓ PASS  Reference solution passes: tests pass with the reference solution
+  ✓ PASS  Tests fail without the solution: the unchanged repo fails the tests
+  - SKIP  Tests check the change (fail -> pass): needs per-test results (from pytest, or a CTRF report in a Harbor task)
+  ✓ PASS  Results are stable across runs: identical results over 3 runs with different hash seeds
+  ✓ PASS  Tests run well within the time limit: slowest run 0.2s of a 120s limit
+  ✓ PASS  Files the instruction names are there: all 2 named file(s) are there
+  ✓ PASS  Tests need only what the agent can make: the solution brings no files the agent couldn't know about
+  ✓ PASS  Tests need every part of the solution: the tests fail without 1 of 1 part(s)
+  ! WARN  Tests catch small bugs in the solution: 3 of 5 planted bugs caught; 1 of the 2 missed shown to give a wrong result
+           not caught: /app/src/apikey.py:11: `False` -> `True`  [1130d9cf]
+               return False
+               shown wrong by: verify_api_key('', {'k_live_1'})  (from test_bearer)
+                   reference: False
+                   with `False` -> `True`: True
+           not caught: /app/src/apikey.py:8: `'bearer '` -> `''`  [12194437]
+               if key.lower().startswith("bearer "):
+               not shown wrong by inputs made from the tests: may be harmless, check by hand
+           each survivor is a change the tests can't see; add a test for it, or ignore it if the change is harmless
+           for one shown wrong, a test with that input catches it
+           to stop seeing one you've checked, add its [id] as a line in taskvet-checked.txt in the task's folder
+
+0 failed, 1 warning(s)
+# exit code: 0
